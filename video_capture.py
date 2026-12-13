@@ -1,0 +1,231 @@
+"""One Windows Graphics Capture item and one microphone, encoded locally."""
+from __future__ import annotations
+
+import json
+import queue
+import threading
+import time
+import uuid
+from contextlib import ExitStack
+from datetime import timedelta
+from fractions import Fraction
+from pathlib import Path
+
+FPS = 15
+MAX_SECONDS = 15 * 60
+
+
+def dimensions(width, height):
+    scale = min(1, 1920 / max(width, height), 1080 / min(width, height))
+    return max(2, int(width * scale) & ~1), max(2, int(height * scale) & ~1)
+
+
+def unpainted_growth(bgra, old_width, old_height):
+    height, width = bgra.shape[:2]
+    if width <= old_width and height <= old_height:
+        return False
+    alpha = bgra[:, :, 3]
+    # The previous surface may occupy the top left or a contiguous prefix.
+    old_count = old_width * old_height
+    return ((not alpha[:, old_width:].any() and not alpha[old_height:, :].any())
+            or (old_count < width * height and not alpha.reshape(-1)[old_count:].any()))
+
+
+def with_controls(pixels, overlay):
+    """Blend a single immutable strip snapshot, constrained to the source."""
+    import numpy as np
+
+    x, y, bar = overlay
+    height, width = pixels.shape[:2]
+    h, w = bar.shape[:2]
+    if h > height or w > width:
+        scale = min(height / h, width / w)
+        h, w = max(1, int(h * scale)), max(1, int(w * scale))
+        bar = bar[(np.arange(h) / scale).astype(int)[:, None], (np.arange(w) / scale).astype(int)]
+    x, y = min(max(0, x), width - w), min(max(0, y), height - h)
+    result = pixels.copy()
+    region = result[y:y+h, x:x+w, :3]
+    alpha = bar[:, :, 3:].astype(np.uint16)
+    region[:] = (bar[:, :, :3] * alpha + region * (255 - alpha) + 127) // 255
+    return result
+
+
+def microphone(settings, callback):
+    import sounddevice as sd
+
+    config = json.loads(settings.read_text(encoding="utf-8-sig")) if settings.exists() else {}
+    devices = sd.query_devices()
+    for selector in config.get("input_devices") or [""]:
+        if selector.startswith("wasapi:"):
+            candidates = [i for host in sd.query_hostapis() if host["name"] == "Windows WASAPI"
+                          for i in host["devices"] if devices[i]["name"] == selector[7:]]
+        elif selector.isdigit():
+            candidates = [int(selector)]
+        elif selector:
+            candidates = [i for i, d in enumerate(devices) if selector.lower() in d["name"].lower()]
+        else:
+            candidates = [sd.default.device[0]]
+        for index in candidates:
+            if not 0 <= index < len(devices) or not devices[index]["max_input_channels"]:
+                continue
+            try:
+                return sd.InputStream(device=index, channels=1, samplerate=devices[index]["default_samplerate"],
+                                      callback=callback, dtype="float32")
+            except sd.PortAudioError:
+                continue
+    raise RuntimeError("Microphone unavailable")
+
+
+class Recording:
+    """A session cannot change sources. Only an explicit stop enables delivery."""
+
+    def __init__(self):
+        self.overlay = None
+        self.stop = threading.Event()
+        self.discard = threading.Event()
+        self.closed = threading.Event()
+        self.started = None
+        self.level = 0.0
+        self.interrupted = False
+        self.audio = queue.Queue(maxsize=512)
+
+    def cancel(self):
+        self.discard.set()
+        self.stop.set()
+
+    def samples(self, data, frames, timing, status):
+        if self.stop.is_set():
+            return
+        try:
+            self.audio.put_nowait(data.T.copy())
+            self.level = float(abs(data).max())
+        except queue.Full:
+            self.interrupted = True
+            self.stop.set()
+
+    def record(self, item, directory, stream_factory):
+        import av
+        import winrt.runtime as rt
+        from winrt.windows.graphics.capture import Direct3D11CaptureFramePool
+        from winrt.windows.graphics.directx import DirectXPixelFormat
+        from winrt.windows.graphics.directx.direct3d11.interop import create_direct3d11_device
+
+        rt.init_apartment(rt.ApartmentType.MULTI_THREADED)
+        part = directory / (uuid.uuid4().hex + ".part")
+        try:
+            directory.mkdir(parents=True, exist_ok=True)
+            with ExitStack() as cleanup:
+                token = item.add_closed(lambda *_: self.closed.set())
+                cleanup.callback(item.remove_closed, token)
+                device = create_direct3d11_device()
+                cleanup.callback(device.close)
+                fmt = DirectXPixelFormat.B8_G8_R8_A8_UINT_NORMALIZED
+                size = item.size
+                pool = cleanup.enter_context(Direct3D11CaptureFramePool.create_free_threaded(device, fmt, 2, size))
+                session = cleanup.enter_context(pool.create_capture_session(item))
+                session.include_secondary_windows = False
+                session.min_update_interval = timedelta(seconds=1 / FPS)
+                stream = stream_factory(self.samples)
+                cleanup.callback(stream.close)
+                if self.stop.is_set():
+                    return None
+                with av.open(str(part), "w", format="mp4") as output:
+                    self.encode(output, stream, session, pool, device, fmt, size)
+            if self.discard.is_set() or not part.exists():
+                return None
+            # A damaged or empty recording must never be pasted.
+            with av.open(str(part)) as check:
+                if not (check.streams.video and check.streams.audio and
+                        check.streams.video[0].frames and check.streams.audio[0].frames):
+                    raise RuntimeError("Incomplete recording")
+            return part.rename(part.with_suffix(".mp4"))
+        finally:
+            rt.uninit_apartment()
+            part.unlink(missing_ok=True)
+
+    def encode(self, output, stream, session, pool, device, fmt, size):
+        import av
+        import numpy as np
+        from winrt.windows.graphics.imaging import SoftwareBitmap
+
+        video = output.add_stream("libx264", rate=FPS)
+        video.width, video.height = dimensions(size.width, size.height)
+        video.pix_fmt = "yuv420p"
+        video.options = {"preset": "veryfast", "crf": "23", "tune": "zerolatency"}
+        video.codec_context.thread_count = 4
+        rate = int(stream.samplerate)
+        audio = output.add_stream("aac", rate=rate)
+        audio.layout = "mono"
+        audio.bit_rate = 96000
+        samples = 0
+        last = None
+        tick = -1
+        pixels = None
+        growth = None
+        def convert(image):
+            return av.VideoFrame.from_ndarray(image, format="bgra").reformat(
+                video.width, video.height, "yuv420p")
+
+        # Keep a clean source for the demo even when a static window sends
+        # no new frames. Normal recordings reuse their converted video frame.
+        demo = self.overlay is not None
+        session.start_capture()
+        try:
+            if self.stop.is_set():
+                return
+            stream.start()
+            self.started = time.monotonic()
+            while not self.stop.is_set():
+                elapsed = time.monotonic() - self.started
+                if self.closed.is_set() or not stream.active or elapsed >= MAX_SECONDS:
+                    self.interrupted = True
+                    break
+                while not self.audio.empty():
+                    data = self.audio.get_nowait()
+                    frame = av.AudioFrame.from_ndarray(data, format="flt", layout="mono")
+                    frame.sample_rate = rate
+                    frame.time_base = Fraction(1, rate)
+                    frame.pts = samples
+                    samples += frame.samples
+                    output.mux(audio.encode(frame))
+                if elapsed > 4 and (last is None or samples == 0):
+                    raise RuntimeError("No audio or picture")
+                now = int(elapsed * FPS)
+                if now > tick:
+                    incoming = pool.try_get_next_frame()
+                    if incoming is not None:
+                        with incoming:
+                            actual = incoming.content_size
+                            if actual == size:
+                                with SoftwareBitmap.create_copy_from_surface_async(incoming.surface).get() as bmp:
+                                    # The reported content size can lead the actual GPU surface.
+                                    if (bmp.pixel_width, bmp.pixel_height) != (size.width, size.height):
+                                        continue
+                                    if pixels is None:
+                                        pixels = np.zeros((size.height, size.width, 4), dtype=np.uint8)
+                                    bmp.copy_to_buffer(pixels.reshape(-1))
+                                # On growth WGC sometimes returns the old image padded
+                                # to the new size with transparent rows or columns.
+                                if not growth or not unpainted_growth(pixels, *growth[:2]):
+                                    growth = None
+                                    last = pixels.copy() if demo else convert(pixels)
+                        if actual != size and actual.width > 0 and actual.height > 0:
+                            growth = (size.width, size.height, elapsed)
+                            size, pixels = actual, None
+                            pool.recreate(device, fmt, 2, size)
+                    # A deliberately transparent window might never repaint.
+                    if growth and pixels is not None and elapsed - growth[2] >= .4:
+                        growth = None
+                        last = pixels.copy() if demo else convert(pixels)
+                    if last is not None:
+                        rendered = convert(with_controls(last, self.overlay)) if demo else last
+                        rendered.pts = 0 if tick < 0 else now
+                        output.mux(video.encode(rendered))
+                        tick = now
+                self.stop.wait(.008 if last is None else min(.025, max(.002, (tick+1)/FPS - elapsed)))
+        finally:
+            stream.stop()
+            session.close()
+        if not self.discard.is_set():
+            output.mux(video.encode())
+            output.mux(audio.encode())

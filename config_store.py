@@ -20,7 +20,7 @@ import keyring
 from dictation_core import normalize_custom_words, normalize_word_replacements
 from text_cleanup import DEFAULT_CLEANUP_MODEL, normalize_cleanup_prompt
 
-APP_VERSION = "0.2.15"
+APP_VERSION = "0.2.18"
 APP_NAME = "Groq Insert Dictation"
 APP_SLUG = "GroqInsertDictation"
 GITHUB_REPO = "brvale97/groq-windows"
@@ -89,8 +89,10 @@ class Config:
     custom_words: tuple[str, ...] = ()
     word_replacements: tuple[tuple[str, str], ...] = ()
     shortcut: str = "insert"
-    voice_shortcut: str = "alt+x"
+    voice_shortcut: str = "alt+z"
+    video_shortcut: str = "alt+x"
     primary_for_voice: bool = False
+    voice_text_history: bool = False
     voice_text_shortcut: str = ""
     auto_transcribe_voice: bool = True
     paste_voice_in_chats: bool = True
@@ -210,6 +212,15 @@ def load_config() -> Config:
     if not isinstance(raw_word_replacements, (list, tuple)):
         raw_word_replacements = ()
     keyring_read_succeeded, keyring_api_key = try_read_api_key_from_keyring()
+    primary = str(data.get("shortcut") or env.get("DICTATION_SHORTCUT") or "insert")
+    text_key = str(data.get("voice_text_shortcut") or "")
+    used = {key.lower().replace(" ", "") for key in (primary, text_key)}
+    # Older releases omitted the default voice shortcut. Never displace a
+    # configured main key, an explicit shortcut, or an explicitly disabled one.
+    default_voice = "alt+z" if "alt+z" not in used else ("alt+x" if "alt+x" not in used else "")
+    voice = str(data.get("voice_shortcut", default_voice) or "")
+    used.add(voice.lower().replace(" ", ""))
+    video = str(data.get("video_shortcut", "" if "alt+x" in used else "alt+x") or "")
     config = Config(
         api_key="",
         model=str(data.get("model") or env.get("GROQ_MODEL") or "whisper-large-v3-turbo"),
@@ -217,10 +228,12 @@ def load_config() -> Config:
         prompt=str(data.get("prompt") if data.get("prompt") is not None else env.get("GROQ_PROMPT", "")),
         custom_words=normalize_custom_words(raw_custom_words, strict=False),
         word_replacements=normalize_word_replacements(raw_word_replacements, strict=False),
-        shortcut=str(data.get("shortcut") or env.get("DICTATION_SHORTCUT") or "insert"),
-        voice_shortcut=str(data.get("voice_shortcut", "alt+x") or ""),
+        shortcut=primary,
+        voice_shortcut=voice,
+        video_shortcut=video,
         primary_for_voice=data.get("primary_for_voice") is True,
-        voice_text_shortcut=str(data.get("voice_text_shortcut") or ""),
+        voice_text_history=data.get("voice_text_history") is True,
+        voice_text_shortcut=text_key,
         auto_transcribe_voice=data.get("auto_transcribe_voice", new_profile) is True,
         paste_voice_in_chats=data.get("paste_voice_in_chats", new_profile) is True,
         input_devices=stored_input_devices(data, env),
@@ -256,9 +269,9 @@ def save_config(config: Config, *, allow_keyring_mutation: bool | None = None) -
     data = {}
     for key, value in asdict(config).items():
         # An absent flag in a saved profile still means off, as in 0.2.13.
-        if key in {"auto_transcribe_voice", "paste_voice_in_chats", "primary_for_voice"} and not value:
+        if key in {"auto_transcribe_voice", "paste_voice_in_chats", "primary_for_voice", "voice_text_history"} and not value:
             continue
-        if (key == "voice_shortcut" and value == "alt+x") or (
+        if (key == "voice_shortcut" and value == "alt+z") or (key == "video_shortcut" and value == "alt+x") or (
                 key == "voice_text_shortcut" and not value):
             continue
         if key == "input_devices":

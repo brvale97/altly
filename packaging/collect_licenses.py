@@ -29,9 +29,9 @@ def requirement_name(line: str) -> str | None:
     return canonical(match.group(0)) if match else None
 
 
-def runtime_distributions() -> list[metadata.Distribution]:
+def runtime_distributions(requirements="requirements.txt") -> list[metadata.Distribution]:
     installed = {canonical(dist.metadata["Name"]): dist for dist in metadata.distributions()}
-    pending = [name for name in map(requirement_name, (ROOT / "requirements.txt").read_text().splitlines()) if name]
+    pending = [name for name in map(requirement_name, (ROOT / requirements).read_text().splitlines()) if name]
     seen: dict[str, metadata.Distribution] = {}
     while pending:
         name = pending.pop()
@@ -48,7 +48,7 @@ def runtime_distributions() -> list[metadata.Distribution]:
 def main(target: Path) -> int:
     target.mkdir(parents=True, exist_ok=True)
     copied = 0
-    for distribution in runtime_distributions():
+    for distribution in runtime_distributions(sys.argv[2] if len(sys.argv) > 2 else "requirements.txt"):
         name = distribution.metadata["Name"]
         files = [
             entry for entry in distribution.files or ()

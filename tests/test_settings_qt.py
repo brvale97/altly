@@ -379,18 +379,30 @@ class SettingsWindowTests(unittest.TestCase):
         self.assertIn("disconnected", window.microphone_result_label.text())
         self.assertFalse(window.microphone_listen_button.isEnabled())
 
+    def test_video_binding_must_be_separate_and_can_be_disabled(self):
+        _, _, window = self.open_window(make_config(api_key="test-only"))
+        self.assertEqual(window.video_shortcut.text(), "alt+x")
+        window.video_shortcut.setText("alt+z")
+        with self.assertRaises(ValueError):
+            window.build_config()
+        window.video_shortcut.clear()
+        self.assertEqual(window.build_config().video_shortcut, "")
+
     def test_main_shortcut_can_toggle_voice_notes_without_rebinding(self):
-        _, controller, window = self.open_window(make_config(api_key="test-only", shortcut="alt+z"))
+        _, controller, window = self.open_window(make_config(api_key="test-only", shortcut="alt+z", voice_shortcut="alt+x", video_shortcut=""))
         self.assertFalse(window.primary_voice_switch.isChecked())
+        self.assertFalse(window.voice_history_switch.isChecked())
+        window.voice_history_switch.click()
         window.primary_voice_switch.click()
         self.assertTrue(window.dirty)
         window.save()
         saved, = controller.applied
         self.assertTrue(saved.primary_for_voice)
+        self.assertTrue(saved.voice_text_history)
         self.assertEqual((saved.shortcut, saved.voice_shortcut), ("alt+z", "alt+x"))
 
     def test_dictionary_edits_and_save_round_trip(self):
-        _, controller, window = self.open_window(make_config(api_key="test-only", shortcut="alt+z"))
+        _, controller, window = self.open_window(make_config(api_key="test-only", shortcut="alt+z", voice_shortcut="alt+x", video_shortcut=""))
         window.select_page("dictionary")
         window.word_entry.setText("Clinon")
         window.add_word()
@@ -686,7 +698,7 @@ class SettingsWindowTests(unittest.TestCase):
             raise HotkeyError("bezet")
 
         controller.apply_settings = refuse
-        window.shortcut_entry.setText("alt+z")
+        window.shortcut_entry.setText("alt+q")
         window.paste_switch.click()
         window.save()
         self.assertTrue(window.isVisible())

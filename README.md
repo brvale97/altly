@@ -3,7 +3,11 @@
 HTTPS requests use the Windows trusted certificate store, including trusted
 enterprise inspection certificates. TLS certificate verification remains enabled.
 
-A small dictation app for Windows:
+Groq Insert Dictation supports [voice notes](#t3-voice-notes) and
+[screen video with a microphone](#screen-video-with-microphone-windows-11)
+alongside dictation. Use **Quick guide** in the tray for a three-step tour.
+
+## Dictation
 
 - The configured shortcut starts recording.
 - Pressing the shortcut again stops recording.
@@ -55,7 +59,7 @@ running app first):
 This copies the folder build to `%LOCALAPPDATA%\Programs\GroqInsertDictation\`
 and keeps the previous version in a `backup-<date>` folder next to it.
 
-The Settings window opens the first time you run the app. Enter your Groq API key, optionally select a microphone, configure the shortcut if desired, and leave automatic startup enabled.
+Right-click the system tray icon and choose **Settings**. On first launch, a notification points you there. Enter your Groq API key, optionally select a microphone, configure the shortcut if desired, and leave automatic startup enabled.
 
 To run the tests:
 
@@ -196,8 +200,8 @@ If the recording does not use priority 1, a card above the bubble says
 seconds, and an amber number stays in the bubble until the recording ends or
 priority 1 is back; switching back shows a green card **Back to …**. Without
 any working microphone in the list nothing is recorded: the error sound plays
-and a red card **No microphone found** stays for 6 seconds; clicking it
-opens Settings at the microphones.
+and a red card **No microphone found** stays for 6 seconds. To choose another
+microphone, right-click the tray icon and choose **Settings**.
 
 `settings.json` keeps `input_device` as the first entry ("" for
 Windows default) next to the `input_devices` list, so an older version (after
@@ -255,8 +259,7 @@ The settings window was rebuilt around five pages in a fixed sidebar: **Dictatio
 prompt), **Dictionary** (words and replacements side by side, no separate dialog),
 **Connection** (API key with show/hide and a "Test connection" button, model) and
 **About** (version, update check, log file, restart). Unsaved edits are flagged in the
-footer and confirmed before closing. Launch `GroqInsertDictation.exe --settings` to
-open the settings after startup. The UI code lives in `settings_ui.py`.
+footer and confirmed before closing. The UI code lives in `settings_ui.py`.
 
 The global shortcut no longer uses a low-level keyboard hook (`keyboard` package).
 Windows silently removes such a hook when its callback is slow, which is why the
@@ -267,8 +270,8 @@ stops on a worker thread. Saved shortcut strings such as `alt+z`, `insert` or
 `ctrl+shift+f9` keep working. If another program already owns the combination the
 app starts anyway and asks you to pick a different shortcut.
 
-Clicking the floating status bubble now stops a running recording; when idle it
-opens the settings.
+Click the floating status bubble to stop a running recording. Clicking a
+notification outside its action button does nothing.
 
 **History** keeps the last twenty transcriptions (newest first) with a copy button
 per entry and a "Clear history" button. It is stored locally in
@@ -363,7 +366,7 @@ which map directly to Qt Widgets in plain Python.
 
 - The interface follows the Windows light/dark setting, uses Segoe UI at a
   readable size, scales per monitor (100/125/150 %) and draws icons sharply at
-  every size. The tray icon opens Settings on a click; the menu is unchanged.
+  every size. Right-click the tray icon and choose **Settings** to open it.
 - The status bubble is a translucent, anti-aliased pill with the scrolling
   waveform, timer and stop button, a spinner while transcribing, and notices.
   It is a tool window that never accepts focus (`WindowDoesNotAcceptFocus`,
@@ -401,14 +404,14 @@ Chrome (new document closed without saving, throwaway browser profiles). On
 
 ## T3 voice notes
 
-Focus the message box in T3 Code, press Alt+X to start, then press Alt+X again
+Focus the message box in T3 Code, press Alt+Z to start, then press Alt+Z again
 or click the recording indicator to stop. Right-click the indicator to discard.
 Change the voice shortcut in Settings under Dictate, or clear it to disable
 the shortcut. The tray menu can also start a voice note.
 
 To use either shortcut for the same recording, enable **Settings → Dictate →
 Use the main shortcut for voice notes too**. For example, start with Alt+Z
-and stop with Alt+X, or use the same shortcut twice. Hover over the recorder
+and stop with your second voice shortcut, or use the same shortcut twice. Hover over the recorder
 and click **Transcribe** for text only. Turn the option off to restore
 dictation on the main shortcut. This preference is off by default.
 
@@ -452,18 +455,20 @@ and clipboard still match. After Ctrl+V it checks for the exact WAV in the
 draft. A delayed upload, sending the draft or removing a chip can all make
 the result uncertain. The app never sends a second Ctrl+V automatically.
 
-Check the draft first. If the file is missing, click **Copy WAV** on the
-notification, focus the correct conversation and press Ctrl+V once.
-**Copy WAV** replaces the clipboard text. You can also use **Restore voice note**
-in the tray, select one of the twelve latest recordings by time and duration
-and choose **Copy WAV** or **Copy path for T3**. This works after a restart.
-Use **Open voice notes** for older files. Recovery only copies to the clipboard.
+Check the draft first. If the WAV is missing, drag the **Drag WAV** notice
+into the correct conversation. Start anywhere on the bar. Clicking the button
+opens the file location in Explorer. Both actions keep your clipboard intact.
+
+To copy instead, choose **Restore voice note** in the tray, select one of the
+twelve latest recordings by time and duration and choose **Copy WAV** or
+**Copy path for T3**. This replaces the clipboard text and works after a restart.
+Use **Open voice notes** for older files.
 
 ### Paste a voice note in another chat
 
 With **Paste audio files in other chats** enabled, focus the
-message box before pressing Alt+X. Stay in the same conversation and press
-Alt+X again to stop. The app attempts one file paste. It never presses Send.
+message box before pressing Alt+Z. Stay in the same conversation and press
+Alt+Z again to stop. The app attempts one file paste. It never presses Send.
 Check the recipient and attachment yourself. Some clients start uploading
 attachments before you send.
 
@@ -473,11 +478,16 @@ Messenger, Facebook chat, WhatsApp Web, Telegram Web, Discord, Slack, Teams
 and Google Chat. Recognition depends on what the app exposes to Windows
 accessibility tools. If the editor cannot be identified, use **Restore voice note**.
 Local path fallback and T3's 50 MiB budget apply only to T3 automatic paste.
-WhatsApp Desktop and recognized WhatsApp Web editors receive an MP3 attachment.
+The app tries to paste an MP3 in WhatsApp and recognized Messenger web threads.
 The app encodes it locally next to the original WAV. The WAV remains the source
 for transcription. Delete both files when clearing a recording manually.
 If the attachment is missing, choose **Restore voice note**, the recording time,
-then **Copy MP3 for WhatsApp**. Check the recipient and press Ctrl+V once.
+then **Copy MP3**. Check the recipient and press Ctrl+V once.
+If Messenger ignores the paste, check the draft and drag the transcript notice into the
+conversation. Start anywhere on the bar, including its icon, text or **Drag MP3**
+button. A single click on the button reveals
+the file in Explorer. Neither action replaces your clipboard text. The app
+never retries an issued paste or sends a message.
 Copying audio replaces the clipboard text. Other chats receive a WAV attachment.
 Each client applies its own format and size limits. A file attachment can look
 different from a native voice message.
@@ -488,8 +498,17 @@ different from a native voice message.
 When enabled, stopping a voice note sends it to Groq even if you never
 send the draft, the app cannot paste or you record outside a supported chat.
 Cancelled and interrupted recordings are excluded.
-The transcript goes to the clipboard only.
+The transcript goes to the clipboard. The app never pastes a second message.
 Wait for **Text copied** and use Ctrl+V wherever you want the text.
+
+Enable **Keep voice transcripts in Win+V and History** to keep a local backup.
+When Windows clipboard history is on, press Win+V to find copied transcripts.
+The app requests local history only and excludes automatic transfers from cloud
+clipboard sync. The app's own History keeps the latest 20 entries, up to 20,000
+characters each. Clear Windows clipboard history and app History separately.
+If you copied something else or the clipboard was busy, click **Copy text**
+on the notice or **Copy voice transcript** in the tray for the latest note.
+These controls reuse the transcript without sending audio to Groq again.
 
 The microphone remains available while Groq works. Starting a new recording
 or copying something else takes priority over a pending transcript.
@@ -497,7 +516,7 @@ or copying something else takes priority over a pending transcript.
 ### Turn a voice note into text
 
 When the main shortcut is set to dictation, press it (for example
-**Alt+Z**) while recording with **Alt+X**. This stops the recording and
+**Insert**) while recording with **Alt+Z**. This stops the recording and
 transcribes it from the beginning with Groq. With automatic paste enabled,
 the app pastes only the text in the original window. If focus changed, look
 for **Text copied** and paste manually. The app never presses Enter.
@@ -521,3 +540,84 @@ If you used the separate Voice test preview, quit it before starting this
 version so the installed app can register both shortcuts.
 For long recordings the app sends up to ten minutes at a time, preferring
 pauses for the split. It copies text only after all parts succeed.
+
+## Screen video with microphone (Windows 11)
+
+Voice and video share one Groq Insert Dictation tray icon and one microphone.
+On first launch after an update, **Quick guide** demonstrates voice, video
+and the draft in three short animations. These examples use drawings only.
+Use Next, Back, Replay or the numbered steps, or skip the tour. With Windows
+animations turned off, select Replay to play a step. Reopen the guide from
+the tray to see your active shortcuts. The defaults are **Alt+Z** for voice,
+**Alt+X** for video and **Insert** for dictation. The previous implicit voice
+default moves to Alt+Z when free. Explicit shortcuts and disabled settings
+are retained. If another action owns Alt+X, use **Screen video** in the tray
+or set a free shortcut in **Settings → Dictate**. Exit any separate Groq Video
+preview before starting this version.
+
+1. Click the intended T3 Code message box without selecting any text. Press
+   **Alt+X**. Point at the actual window, check the highlighted outline and
+   title, then click once. The arrow beside **Window** lists other open windows
+   except minimized ones. For a whole display, choose **Screen** and then click
+   the display. Escape or another Alt+X dismisses the picker. It uses window
+   bounds only. No images or sound are collected while choosing.
+2. Start speaking when the timer runs. The microphone meter shows input
+   level. Windows Graphics Capture targets the selected item. A window includes
+   any content you open inside it, including another tab. Other windows stay
+   out. With a whole display, notifications and other windows are in scope.
+   Protected content can appear black. Minimizing can freeze a window capture.
+3. Drag the timer or grip to move the strip. Drag to any edge and release to
+   collapse it into a red tab. Click the tab to restore the controls.
+   **Alt+X** or the red stop button finishes. The trash button discards. Locking
+   Windows, losing the source or reaching 15 minutes interrupts delivery.
+   Check the local file after an interruption. Output is H.264 and mono AAC
+   in MP4, up to 15 fps, scaled to fit 1920 × 1080 or portrait equivalent.
+   No desktop audio, transcription or Groq upload.
+4. The app attempts to return to the original T3 window. Automatic paste
+   requires the same focused composer, route, title and attachment controls.
+   It checks the clipboard and sends one Ctrl+V batch at most, never Enter.
+   This is desktop automation, with no atomic T3 acknowledgement. Check the
+   draft before attaching manually. T3 can start uploading a draft immediately.
+   If focus cannot be verified, use Ctrl+V when the notice says copied or
+   drag the notice into the right draft. **Show file** selects the local MP4.
+   **Video files → Open videos** in the tray opens the folder after the notice disappears.
+   Keep or delete the files yourself in %APPDATA%\GroqInsertDictation\video-notes.
+
+To demonstrate the controls, right-click the Groq Insert Dictation tray icon
+and check **Demo · Show bar in next video**. Press Alt+X and select a window
+or screen. The encoder adds the moving bar to the selected source. When
+dragged outside its bounds the bar stays inside the video at the nearest edge.
+No other windows are added to a window recording. The option clears on
+selection, even if you later discard the video. Escape leaves it ready.
+Uncheck it in the tray to disarm it. It is off on launch.
+
+T3 0.1.15 limits a file to 52,428,800 bytes. Version 0.1.16 can negotiate
+up to 2 GiB on a direct route. UI Automation cannot see the negotiated limit.
+For compatibility, the automatic action copies the actual file through
+50 MiB inclusive and a machine-tagged absolute Windows path above that.
+Manual dragging always supplies the MP4. Keep the source online for path
+retrieval. A path identifies the source PC and file. It does not grant
+access or transfer the video to a different machine.
+
+### Verifying video in the Windows build
+
+The regular build-app.ps1 includes PyAV with the FFmpeg libraries and libx264,
+and Python/WinRT. See the [third-party notices](THIRD_PARTY_NOTICES.md).
+
+Run `dist\GroqInsertDictation\GroqInsertDictation.exe --video-self-test` in a Windows desktop session.
+It captures only its own animated red test window, overlaps it with blue,
+resizes it, uses a 440 Hz tone and checks isolation, timing and cancellation.
+It verifies the moving demo bar in decoded video frames and creates no T3 draft. Exit code 0 means the checks passed.
+Use `python -m unittest discover -s tests -p "test_video*.py"` for delivery and UI tests.
+
+
+## License and source code
+
+Groq Insert Dictation v0.2.18 is distributed under the
+[GNU General Public License, version 3](LICENSE) (GPL-3.0-only), without
+warranty. Third-party components retain their own licenses.
+
+The [release page](https://github.com/brvale97/groq-windows/releases/tag/v0.2.18)
+provides the application source, the Windows binaries and the accompanying
+video library sources. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
+for build instructions and upstream references.

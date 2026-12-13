@@ -145,11 +145,13 @@ class ShortcutReliabilityContractTests(unittest.TestCase):
     def test_bubble_click_stops_a_running_recording(self) -> None:
         self.assertIn("StatusBubble(self.on_bubble_click)", APP_SOURCE)
         start = APP_SOURCE.index("    def on_bubble_click(self) -> None:")
-        end = APP_SOURCE.index("    def on_tray_activated(self, reason) -> None:")
+        end = APP_SOURCE.index("    def on_color_scheme_changed(")
         body = APP_SOURCE[start:end]
-        self.assertIn('if state == "recording":', body)
+        self.assertIn('if self.engine.state == "recording":', body)
         self.assertIn("self.engine.on_shortcut()", body)
-        self.assertIn('elif state == "idle":', body)
+        self.assertNotIn("open_settings", body)
+        self.assertNotIn("tray.activated.connect", APP_SOURCE)
+        self.assertIn('("Settings", self.open_settings)', APP_SOURCE)
 
 
 if __name__ == "__main__":

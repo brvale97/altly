@@ -42,10 +42,15 @@ EXCLUDED_BINARIES = re.compile(
 )
 EXCLUDED_DATA = re.compile(r"[\\/](translations|qml)[\\/]", re.I)
 
+from PyInstaller.utils.hooks import collect_all
+
+video_packages = [collect_all(name) for name in ("av", "winrt")]
 a = Analysis(
     [str(ROOT / "app.py")],
     pathex=[str(ROOT)],
-    datas=[(str(ROOT / "assets"), "assets")],
+    datas=[(str(ROOT / "assets"), "assets")] + [item for data, _, _ in video_packages for item in data],
+    binaries=[item for _, binaries, _ in video_packages for item in binaries],
+    hiddenimports=[name for _, _, imports in video_packages for name in imports],
     excludes=[
         "tkinter", "_tkinter", "PySide6.QtNetwork", "PySide6.QtQml", "PySide6.QtQuick", "unittest.mock",
         "PIL._avif", "PIL.AvifImagePlugin",

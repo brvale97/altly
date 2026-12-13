@@ -15,7 +15,7 @@ app_qt = qt_app()
 import app  # noqa: E402
 from audio_player import PlaybackStatus  # noqa: E402
 from config_store import Config  # noqa: E402
-from PySide6.QtCore import QRect, Qt  # noqa: E402
+from PySide6.QtCore import QPoint, QRect, Qt  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
@@ -31,6 +31,7 @@ def pump(seconds: float = 0.02) -> None:
 
 def bare_tray() -> "app.TrayApp":
     tray = app.TrayApp.__new__(app.TrayApp)
+    tray.video = tray.video_hotkeys = None
     tray.qt = QApplication.instance()
     tray.startup_finished = False
     tray.fatal_startup_error = None
@@ -47,6 +48,64 @@ class GeometryTests(unittest.TestCase):
 
 
 class StartupTests(unittest.TestCase):
+    def test_quick_guide_once_per_version_with_live_keys_and_manual_reopen(self):
+        from quick_guide import QuickGuide
+        tray = bare_tray()
+        tray.guide = None
+        tray.recording_busy = mock.Mock(return_value=False)
+        tray.video = mock.Mock()
+        tray.config = Config(primary_for_voice=True, shortcut="alt+z", voice_shortcut="")
+        tray.hotkeys = mock.Mock(current="alt+z")
+        tray.video_hotkeys = mock.Mock(current="ctrl+f9")
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(app.config_store, "APP_DIR", Path(folder)):
+            self.assertFalse(QuickGuide.seen())
+            tray.offer_guide()
+            self.assertTrue(tray.guide.isVisible())
+            guide = tray.guide
+            self.assertEqual(guide.scene.keys, "Alt + Z")
+            self.assertEqual(len(guide.steps), 3)
+            guide.next.click()
+            self.assertEqual(guide.scene.keys, "Ctrl + F9")
+            guide.next.click()
+            self.assertEqual(guide.scene.page, 2)
+            guide.back.click()
+            self.assertEqual(guide.index, 1)
+            guide.steps[0].click()
+            self.assertEqual(guide.index, 0)
+            guide.back.click()
+            self.assertFalse(guide.isVisible())
+            self.assertEqual(guide.scene.motion.state().name, "Stopped")
+            tray.offer_guide()
+            self.assertFalse(tray.guide.isVisible())
+            tray.show_guide()
+            self.assertTrue(tray.guide.isVisible())
+            tray.guide.close()
+            with mock.patch.object(app.config_store, "APP_VERSION", "test-upgrade"):
+                tray.offer_guide()
+                self.assertTrue(tray.guide.isVisible())
+                tray.guide.close()
+
+    def test_tour_reduced_motion_replay_and_voice_only_fallback(self):
+        import quick_guide
+        tray = bare_tray()
+        tray.config = Config(auto_transcribe_voice=False)
+        tray.voice_hotkeys = mock.Mock(current=None)
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(app.config_store, "APP_DIR", Path(folder)), \
+                mock.patch.object(quick_guide, "animations_enabled", return_value=False):
+            guide = quick_guide.QuickGuide(tray, False)
+            guide.show()
+            self.addCleanup(guide.close)
+            self.assertEqual(guide.scene.keys, "Tray menu")
+            self.assertNotIn("transcribes", guide.detail.text())
+            self.assertEqual(guide.scene.motion.currentTime(), guide.scene.motion.duration())
+            guide.replay.click()
+            self.assertEqual(guide.scene.motion.state().name, "Running")
+            guide.next.click()
+            self.assertEqual(guide.scene.page, 2)
+            self.assertFalse(guide.scene.video)
+            guide.next.click()
+            self.assertFalse(guide.isVisible())
+
     def test_splash_waits_for_minimum_time_after_tray_is_ready(self):
         tray = bare_tray()
         tray.tray_ready = lambda: True
@@ -87,16 +146,18 @@ class StartupTests(unittest.TestCase):
                 tray.run()
         tray._cleanup_failed_startup.assert_called_once_with()
 
-    def test_settings_open_only_after_the_splash_has_closed(self):
+    def test_first_run_points_to_tray_instead_of_opening_settings(self):
         tray = bare_tray()
         tray.config = Config(api_key="")
+        tray.tray = mock.Mock()
         tray.hotkey_error = None
         order = []
         tray.splash.destroy_splash.side_effect = lambda: order.append("splash closed")
         with mock.patch.object(app.QTimer, "singleShot", side_effect=lambda delay, fn: order.append(getattr(fn, "__name__", "callback"))):
             tray._finish_startup()
         self.assertEqual(order[0], "splash closed")
-        self.assertIn("open_settings", order)
+        self.assertNotIn("open_settings", order)
+        self.assertIn("Right-click", tray.tray.showMessage.call_args.args[1])
         tray._finish_startup()  # A second call is ignored.
         self.assertEqual(order.count("splash closed"), 1)
 
@@ -405,16 +466,87 @@ class StatusBubbleTests(unittest.TestCase):
 
     def test_notice_with_a_second_line_stays_longer(self):
         self.bubble.show_notice("No microphone found", "Connect your headset or plug in a microphone.",
-                                glyph="mic-off", visible_ms=app.NO_MICROPHONE_VISIBLE_MS, opens_microphone_settings=True)
+                                glyph="mic-off", visible_ms=app.NO_MICROPHONE_VISIBLE_MS)
         self.assertEqual(self.bubble.hide_timer.interval(), app.NO_MICROPHONE_VISIBLE_MS)
         self.assertGreater(self.bubble.pill_size.height(), 48)
-        self.assertTrue(self.bubble.opens_microphone_settings)
+        QTest.mouseClick(self.bubble, Qt.MouseButton.LeftButton)
+        self.assertEqual(self.clicks, [])
         self.bubble.grab()
         self.bubble.set_state("recording")
-        self.assertFalse(self.bubble.opens_microphone_settings)
 
 
 class TrayBehaviourTests(unittest.TestCase):
+    def test_drag_uses_only_original_file_and_never_touches_clipboard(self):
+        for state in ("voice_messenger_ready", "voice_text_only", "voice_check_draft",
+                      "voice_unconfirmed", "voice_saved"):
+            with self.subTest(state=state):
+                self.check_notice_drag(state, "mp3" if state == "voice_messenger_ready" else "wav")
+
+    def check_notice_drag(self, state, extension):
+        tray = self.tray_with_engine()
+        tray.bubble = app.StatusBubble(tray.on_bubble_click)
+        self.addCleanup(tray.bubble.destroy_bubble)
+        button = tray.bubble.transcribe_button
+        button.clicked.connect(tray.on_voice_action)
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(app.config_store, "APP_DIR", Path(folder)), \
+                mock.patch.object(app, "QDrag") as drag, mock.patch.object(app.subprocess, "Popen") as explorer, \
+                mock.patch.object(app, "copy_transcript") as copy, mock.patch("voice_note.copy_file") as file_copy:
+            path = Path(folder) / "voice-notes" / ("a" * 32 + "." + extension)
+            path.parent.mkdir()
+            path.write_bytes(bytes(1024))
+            tray.engine.last_voice_mp3 = extension == "mp3"
+            tray.engine.last_voice_path = path.with_suffix(".wav")
+            if tray.engine.last_voice_mp3:
+                tray.engine.messenger_attachment = app.SavedVoice.read(path, mp3=True)
+            tray.set_engine_state(state)
+            self.assertEqual(button.text(), "Drag " + extension.upper())
+            # The notice must keep its own file even if a later note has arrived.
+            tray.engine.last_voice_path = path.with_name("b" * 32 + ".wav")
+            tray.engine.last_voice_path.write_bytes(bytes(1024))
+            body = tray.bubble
+            self.assertEqual(body.cursor().shape(), Qt.CursorShape.OpenHandCursor)
+            icon = QPoint(30, body.height() // 2)
+            QTest.mouseClick(body, Qt.MouseButton.LeftButton, pos=icon)
+            QTest.mouseDClick(body, Qt.MouseButton.LeftButton)
+            QTest.mouseRelease(body, Qt.MouseButton.LeftButton)
+            drag.assert_not_called()
+            for widget, start in ((body, icon), (body, body.rect().center()), (button, button.rect().center())):
+                drag.reset_mock()
+                QTest.mousePress(widget, Qt.MouseButton.LeftButton, pos=start)
+                QTest.mouseMove(widget, start + QPoint(1, 0))
+                drag.assert_not_called()
+                QTest.mouseMove(widget, start + QPoint(QApplication.startDragDistance() + 2, 0))
+                QTest.mouseRelease(widget, Qt.MouseButton.LeftButton, pos=start)
+                drag.return_value.exec.assert_called_once_with(Qt.DropAction.CopyAction)
+                data = drag.return_value.setMimeData.call_args.args[0]
+                self.assertEqual([Path(url.toLocalFile()) for url in data.urls()], [path])
+            tray.open_settings.assert_not_called()
+            explorer.assert_not_called()
+            button.click()
+            explorer.assert_called_once_with(["explorer.exe", "/select,", str(path)])
+            path.write_bytes(bytes(512))
+            self.assertIsNone(button.checked_file())
+            button.click()
+            self.assertEqual(explorer.call_count, 1)
+            copy.assert_not_called()
+            file_copy.assert_not_called()
+            self.assertTrue(button.isHidden())
+
+    def test_copy_text_notice_reuses_transcript_without_recording_or_pasting(self):
+        tray = self.tray_with_engine()
+        tray.config = Config(voice_text_history=True)
+        tray.engine.last_voice_transcript = "Saved text "
+        tray.bubble = app.StatusBubble(tray.on_bubble_click)
+        self.addCleanup(tray.bubble.destroy_bubble)
+        tray.bubble.transcribe_button.clicked.connect(tray.on_voice_action)
+        tray.set_engine_state("voice_clipboard_changed")
+        self.assertEqual(tray.bubble.transcribe_button.text(), "Copy text")
+        with mock.patch.object(app, "copy_transcript") as copy:
+            tray.bubble.transcribe_button.click()
+            copy.assert_called_once_with("Saved text ", history=True)
+        self.assertTrue(tray.bubble.transcribe_button.isHidden())
+        tray.engine.on_shortcut.assert_not_called()
+
     def test_main_shortcut_dispatches_once_using_current_preference(self):
         tray = self.tray_with_engine()
         tray.engine.on_voice_shortcut = mock.Mock()
@@ -432,6 +564,7 @@ class TrayBehaviourTests(unittest.TestCase):
     def tray_with_engine(self, state="idle"):
         tray = bare_tray()
         tray.engine = types.SimpleNamespace(
+            last_voice_mp3=False,
             state=state, lock=threading.Lock(), stream_transition_lock=threading.Lock(),
             on_shortcut=mock.Mock(),
         )
@@ -439,11 +572,11 @@ class TrayBehaviourTests(unittest.TestCase):
         tray.player = mock.Mock()
         tray.player.status.return_value = PlaybackStatus()
         tray.settings_window = None
-        tray.bubble = mock.Mock(opens_microphone_settings=False)
+        tray.bubble = mock.Mock()
         tray.open_settings = mock.Mock()
         return tray
 
-    def test_bubble_click_stops_a_recording_or_opens_settings(self):
+    def test_bubble_click_only_stops_a_recording(self):
         tray = self.tray_with_engine("recording")
         tray.on_bubble_click()
         tray.engine.on_shortcut.assert_called_once_with()
@@ -453,10 +586,7 @@ class TrayBehaviourTests(unittest.TestCase):
         tray.open_settings.assert_not_called()
         tray.engine.state = "idle"
         tray.on_bubble_click()
-        tray.open_settings.assert_called_once_with()
-        tray.bubble.opens_microphone_settings = True  # The "no microphone" notice.
-        tray.on_bubble_click()
-        tray.open_settings.assert_called_with("dictate")
+        tray.open_settings.assert_not_called()
 
     def test_missed_paste_action_and_history_copy_only_the_selected_wav(self):
         tray = self.tray_with_engine()
@@ -474,34 +604,35 @@ class TrayBehaviourTests(unittest.TestCase):
             tray.engine.last_voice_path = path
             tray.set_engine_state("voice_text_only")
             button = tray.bubble.transcribe_button
-            self.assertEqual(button.text(), "Copy WAV")
-            button.click()
-            copy.assert_called_once_with(path)
-            self.assertTrue(button.isHidden())
-            tray.engine.last_voice_whatsapp = True
+            self.assertEqual(button.text(), "Drag WAV")
+            self.assertEqual(button.checked_file(), path)
+            copy.assert_not_called()
+            tray.engine.last_voice_mp3 = True
             tray.set_engine_state("voice_text_only")
             self.assertEqual(button.text(), "Copy MP3")
+            self.assertIsNone(button.attachment)
             with mock.patch.object(tray, "restore_mp3") as restore:
                 button.click()
                 self.assertEqual(restore.call_args.args[0].path, path)
             tray.engine.last_voice_path = None
             tray.populate_restore_menu()
             tray.restore_menu.actions()[0].menu().actions()[0].trigger()
-            self.assertEqual(copy.call_count, 2)
+            copy.assert_called_once_with(path)
             tray.set_engine_state("voice_recording")
             tray.bubble.set_voice_hover(True)
             self.assertEqual(button.text(), "Transcribe")
-            self.assertIsNone(tray.bubble.recovery)
+            self.assertIsNone(tray.bubble.mp3_source)
+            self.assertIsNone(button.attachment)
             tray.engine.on_shortcut.assert_not_called()
 
-    def test_missing_microphones_show_a_notice_that_leads_to_settings(self):
+    def test_missing_microphones_show_a_passive_notice(self):
         tray = self.tray_with_engine()
         tray.set_engine_state("no_microphone")
         args, kwargs = tray.bubble.show_notice.call_args
         self.assertEqual(args[0], "No microphone found")
         self.assertIn("Connect your headset", args[1])
         self.assertEqual(kwargs["visible_ms"], app.NO_MICROPHONE_VISIBLE_MS)
-        self.assertTrue(kwargs["opens_microphone_settings"])
+        self.assertNotIn("Click here", args[1])
         tray.set_engine_state("microphone_unavailable")
         self.assertEqual(tray.bubble.show_notice.call_args.args[0], "Could not open the microphone")
         tray.bubble.set_state.assert_not_called()

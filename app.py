@@ -16,8 +16,8 @@ if __name__ == "__main__" and "--version" in sys.argv:
 import engine  # noqa: E402,F401 - enables the Windows certificate store before Groq loads
 import pyperclip  # noqa: E402
 import sounddevice as sd  # noqa: E402
-from PySide6.QtCore import QObject, QRect, QRectF, QSize, Qt, QTimer, QUrl, Signal  # noqa: E402
-from PySide6.QtGui import QColor, QCursor, QDesktopServices, QFont, QFontMetrics, QGuiApplication, QPainter  # noqa: E402
+from PySide6.QtCore import QMimeData, QObject, QRect, QRectF, QSize, Qt, QTimer, QUrl, Signal  # noqa: E402
+from PySide6.QtGui import QColor, QCursor, QDesktopServices, QDrag, QFont, QFontMetrics, QGuiApplication, QPainter  # noqa: E402
 from PySide6.QtWidgets import (  # noqa: E402
     QApplication,
     QDialog,
@@ -59,7 +59,7 @@ from history import HistoryEntry, RecordingEntry, RecordingHistory, Transcriptio
 from hotkeys import HotkeyError, HotkeyListener  # noqa: E402
 from microphone_test import MicrophoneTest, MicrophoneTestStatus  # noqa: E402
 from voice_note import SavedVoice, recent_voices  # noqa: E402
-from voice_clipboard import clipboard_sequence  # noqa: E402
+from voice_clipboard import clipboard_sequence, copy_transcript  # noqa: E402
 from settings_ui import MICROPHONE_TEST_KEY, SettingsWindow  # noqa: E402
 from ui_theme import app_icon, apply_theme, current_theme, draw_glyph  # noqa: E402
 from windows_services import (  # noqa: E402
@@ -180,6 +180,55 @@ def is_mouse_activate(message) -> bool:
     return msg.message == 0x0021  # WM_MOUSEACTIVATE
 
 
+class VoiceActionButton(QPushButton):
+    """Offer one local file for a user-initiated drag without touching the clipboard."""
+
+    attachment: SavedVoice | None = None
+    _origin = None
+
+    def checked_file(self) -> Path | None:
+        item = self.attachment
+        if (item and item.path.parent == config_store.APP_DIR / "voice-notes"
+                and SavedVoice.read(item.path, mp3=item.path.suffix == ".mp3") == item):
+            return item.path
+        return None
+
+    def reset_drag(self) -> None:
+        self._origin = None
+        self.setDown(False)
+
+    def arm_drag(self, event) -> None:
+        if self.attachment and event.button() == Qt.MouseButton.LeftButton:
+            # The button and the notice body share one gesture in screen coordinates.
+            self._origin = event.globalPosition().toPoint()
+
+    def drag_if_moved(self, event) -> bool:
+        if (self._origin is None or not event.buttons() & Qt.MouseButton.LeftButton
+                or (event.globalPosition().toPoint() - self._origin).manhattanLength() < QApplication.startDragDistance()):
+            return False
+        self.reset_drag()
+        path = self.checked_file()
+        if path:
+            data = QMimeData()
+            data.setUrls([QUrl.fromLocalFile(str(path))])
+            drag = QDrag(self)
+            drag.setMimeData(data)
+            drag.exec(Qt.DropAction.CopyAction)
+        return True
+
+    def mousePressEvent(self, event) -> None:
+        self.arm_drag(event)
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:
+        if not self.drag_if_moved(event):
+            super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:
+        self._origin = None
+        super().mouseReleaseEvent(event)
+
+
 class StatusBubble(QWidget):
     """Translucent status pill at the bottom of the screen.
 
@@ -200,22 +249,20 @@ class StatusBubble(QWidget):
                          | Qt.WindowType.NoDropShadowWindowHint)
         self.on_click = on_click
         self.on_cancel = None
-        self.transcribe_button = QPushButton("Transcribe", self)
+        self.transcribe_button = VoiceActionButton("Transcribe", self)
+        self.copy_text_available = False
         self.transcribe_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.recovery: SavedVoice | None = None
+        self.mp3_source: SavedVoice | None = None
         self.transcribe_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.transcribe_button.hide()
         self.voice = False
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.state = "idle"
         self.message = ""
         self.notice_detail = ""
         self.notice_glyph = "warning"
-        # A notice about the microphones opens Settings on that page when clicked.
-        self.opens_microphone_settings = False
         self.input_choice: InputChoice | None = None
         self.input_notice_visible = False
         self.wave_levels = [0.0] * WAVE_BAR_COUNT
@@ -254,16 +301,29 @@ class StatusBubble(QWidget):
         self.pill_size = QSize(width, height)
         self.fit_window()
 
-    def offer_transcription(self, enabled: bool, recovery: SavedVoice | None = None, *, mp3: bool = False) -> None:
+    def offer_transcription(self, enabled: bool, *, mp3_source: SavedVoice | None = None,
+                            copy_text: bool = False, attachment: SavedVoice | None = None) -> None:
         button = self.transcribe_button
-        self.recovery = recovery
-        self.recovery_mp3 = mp3
-        enabled = enabled or recovery is not None
+        self.mp3_source = mp3_source
+        self.copy_text_available = copy_text
+        button.reset_drag()
+        button.attachment = attachment
+        button.setCursor(Qt.CursorShape.OpenHandCursor if attachment else Qt.CursorShape.PointingHandCursor)
+        enabled = enabled or mp3_source is not None or copy_text or attachment is not None
         if enabled:
-            button.setText(("Copy MP3" if mp3 else "Copy WAV") if recovery else "Transcribe")
-            button.setAccessibleName("Copy saved voice note" if recovery else "Transcribe voice note with Groq")
-            button.setToolTip("Copy the recording for manual paste" if recovery else
+            button.setText("Copy MP3" if mp3_source else "Transcribe")
+            button.setAccessibleName("Copy saved voice note" if mp3_source else "Transcribe voice note with Groq")
+            button.setToolTip("Copy the recording for manual paste" if mp3_source else
                               "Send this voice note to Groq and copy the text")
+            if copy_text:
+                button.setText("Copy text")
+                button.setAccessibleName("Copy voice transcript")
+                button.setToolTip("Replace the clipboard with this transcript")
+            if attachment:
+                kind = attachment.path.suffix[1:].upper()
+                button.setText(f"Drag {kind}")
+                button.setAccessibleName(f"Drag {kind} or click to show it in Explorer")
+                button.setToolTip("Drag to the chat or click to show the file in Explorer")
             theme = current_theme()
             button.setStyleSheet(
                 f"QPushButton {{background: {theme.accent_soft}; color: {theme.accent_text}; "
@@ -367,8 +427,8 @@ class StatusBubble(QWidget):
         self.voice = state in {"voice_recording", "voice_saving"}
         state = {"voice_recording": "recording", "voice_saving": "processing"}.get(state, state)
         self.state = state
+        self.setCursor(Qt.CursorShape.PointingHandCursor if state == "recording" else Qt.CursorShape.ArrowCursor)
         self.stop_animations()
-        self.opens_microphone_settings = False
         if state != "recording":
             self.input_choice = None
         self.input_notice_visible = state == "recording" and self.shows_badge()
@@ -396,16 +456,17 @@ class StatusBubble(QWidget):
 
     def show_notice(
         self, message: str, detail: str = "", *, glyph: str = "warning",
-        visible_ms: int = NOTICE_VISIBLE_MS, opens_microphone_settings: bool = False,
-        transcribe: bool = False, recovery: SavedVoice | None = None, mp3: bool = False,
+        visible_ms: int = NOTICE_VISIBLE_MS,
+        transcribe: bool = False, mp3_source: SavedVoice | None = None,
+        copy_text: bool = False, attachment: SavedVoice | None = None,
     ) -> None:
         self.stop_animations()
         self.state = "notice"
-        self.offer_transcription(transcribe, recovery, mp3=mp3)
+        self.offer_transcription(transcribe, mp3_source=mp3_source, copy_text=copy_text, attachment=attachment)
         self.message = message
         self.notice_detail = detail
         self.notice_glyph = glyph
-        self.opens_microphone_settings = opens_microphone_settings
+        self.setCursor(Qt.CursorShape.OpenHandCursor if attachment else Qt.CursorShape.ArrowCursor)
         self.input_choice = None
         self.input_notice_visible = False
         self.input_notice_timer.stop()
@@ -485,9 +546,20 @@ class StatusBubble(QWidget):
             return
         if event.button() != Qt.MouseButton.LeftButton:
             return
+        if self.state != "recording":
+            self.transcribe_button.arm_drag(event)
+            return
         if self.input_notice_visible and not self._pill_rect().contains(event.position()):
             return  # The card above only informs; the pill below stops the recording.
         self.on_click()
+
+    def mouseMoveEvent(self, event) -> None:
+        if not self.transcribe_button.drag_if_moved(event):
+            super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:
+        self.transcribe_button.reset_drag()
+        super().mouseReleaseEvent(event)
 
     # -- painting ------------------------------------------------------------
 
@@ -830,6 +902,9 @@ class UpdateDialog(QDialog):
         layout.addLayout(buttons)
 
     def start_update(self) -> None:
+        if self.app.recording_busy():
+            self.status.setText("Finish the recording first.")
+            return
         self.update_button.setEnabled(False)
         self.status.setText("Downloading and verifying...")
         update = self.update_info
@@ -909,9 +984,20 @@ class TrayApp:
             self.update_window: UpdateDialog | None = None
             self.tray = QSystemTrayIcon(app_icon())
             self.tray.setToolTip(f"{APP_NAME} v{APP_VERSION}")
-            self.tray.activated.connect(self.on_tray_activated)
             self.menu = QMenu()
             self.menu.addAction("Voice note · Start / stop", self.engine.on_voice_shortcut)
+            self.guide = None
+            self.video = None
+            try:
+                from video_app import Controller
+                self.video = Controller(self)
+            except (ImportError, OSError, RuntimeError):
+                logging.exception("Windows video support unavailable")
+                self.menu.addAction("Screen video unavailable").setEnabled(False)
+            self.video_hotkeys = HotkeyListener(self.video.toggle.emit) if self.video else None
+            self.menu.addAction("Quick guide", self.show_guide)
+            self.menu.addSeparator()
+            self.copy_voice_text_action = self.menu.addAction("Copy voice transcript", self.copy_voice_text)
             self.restore_menu = self.menu.addMenu("Restore voice note")
             self.restore_menu.aboutToShow.connect(self.populate_restore_menu)
             self.transcribe_action = self.menu.addAction(
@@ -953,6 +1039,8 @@ class TrayApp:
             except OSError:
                 pass
         self.transcribe_action.setText("Transcribe last voice note with Groq" + stamp)
+        self.copy_voice_text_action.setText("Copy voice transcript" + stamp)
+        self.copy_voice_text_action.setVisible(bool(self.engine.last_voice_transcript))
         self.transcribe_action.setEnabled(self.engine.state == "idle" and bool(stamp))
         self.restore_menu.setEnabled(self.engine.state == "idle")
 
@@ -968,14 +1056,33 @@ class TrayApp:
             menu = self.restore_menu.addMenu(note.label())
             menu.addAction("Copy WAV", lambda checked=False, item=note: self.restore_voice(item))
             menu.addAction("Copy path for T3", lambda checked=False, item=note: self.restore_voice(item, as_path=True))
-            menu.addAction("Copy MP3 for WhatsApp", lambda checked=False, item=note: self.restore_mp3(item))
+            menu.addAction("Copy MP3", lambda checked=False, item=note: self.restore_mp3(item))
+
+    def copy_voice_text(self) -> None:
+        text = self.engine.last_voice_transcript
+        if self.engine.state != "idle" or not text:
+            return
+        try:
+            copy_transcript(text, history=self.config.voice_text_history)
+        except OSError:
+            self.bubble.show_notice("Clipboard busy", "Try again or open History.", copy_text=True)
+        else:
+            self.bubble.show_notice("Text copied", "Press Ctrl+V to paste.", glyph="copy")
 
     def on_voice_action(self) -> None:
-        if self.bubble.recovery is not None:
-            if self.bubble.recovery_mp3:
-                self.restore_mp3(self.bubble.recovery)
-            else:
-                self.restore_voice(self.bubble.recovery)
+        if self.bubble.transcribe_button.attachment is not None:
+            path = self.bubble.transcribe_button.checked_file()
+            if path is None:
+                self.bubble.show_notice("Recording changed", "Use Restore voice note in the tray.")
+                return
+            try:
+                subprocess.Popen(["explorer.exe", "/select,", str(path)])
+            except OSError:
+                self.bubble.show_notice("Could not open Explorer", "Use Restore voice note in the tray.")
+        elif self.bubble.copy_text_available:
+            self.copy_voice_text()
+        elif self.bubble.mp3_source is not None:
+            self.restore_mp3(self.bubble.mp3_source)
         else:
             self.engine.on_voice_text()
 
@@ -1012,9 +1119,14 @@ class TrayApp:
             self.bubble.show_notice("Path copied" if as_path else "WAV copied",
                                     "Check the draft first. Paste once with Ctrl+V.", glyph="copy")
 
-    def recovery_note(self) -> SavedVoice | None:
+    def show_recovery(self, title: str, hint: str, *, visible_ms: int = 10000) -> None:
         path = self.engine.last_voice_path
-        return SavedVoice.read(path) if path else None
+        note = SavedVoice.read(path) if path else None
+        # A failed MP3 conversion must stay an explicit retry, never offer WAV in its place.
+        if self.engine.last_voice_mp3 is True:
+            self.bubble.show_notice(title, hint, mp3_source=note, visible_ms=visible_ms)
+        else:
+            self.bubble.show_notice(title, hint, attachment=note, visible_ms=visible_ms)
 
     def set_engine_state(self, state: str) -> None:
         if state == "voice_copied":
@@ -1026,18 +1138,24 @@ class TrayApp:
             self.bubble.show_notice("Check your draft", "Audio saved. Transcribing with Groq…")
         elif state in ("voice_text_only", "voice_check_draft"):
             title = "Text copied · Check T3" if state == "voice_check_draft" else "Text copied · Audio not pasted"
-            mp3 = getattr(self.engine, "last_voice_whatsapp", False) is True
-            kind = "MP3" if mp3 else "WAV"
-            self.bubble.show_notice(title, f"If missing, copy the {kind} and press Ctrl+V.",
-                                    recovery=self.recovery_note(), mp3=mp3, visible_ms=10000)
+            hint = "Ctrl+V to paste the text."
+            if self.config.voice_text_history:
+                hint = "Ctrl+V for text · Win+V for history"
+            self.show_recovery(title, hint)
         elif state == "voice_unconfirmed":
-            self.bubble.show_notice("Check T3 for the WAV", "If missing, copy and paste once with Ctrl+V.",
-                                    recovery=self.recovery_note(), visible_ms=10000)
+            self.show_recovery("Check T3 for the WAV", "If missing, drag this bar into the chat.")
         elif state == "voice_manual_t3":
             self.bubble.show_notice("Not pasted in T3", "Audio copied. Check the draft, then press Ctrl+V.",
                                     glyph="copy", visible_ms=10000)
         elif state == "voice_clipboard_changed":
-            self.bubble.show_notice("Clipboard changed", "Kept your newer copy. Use the tray to retry.")
+            if self.engine.last_voice_transcript:
+                self.bubble.show_notice("Transcript ready", "Your clipboard is unchanged.",
+                                        copy_text=True, visible_ms=10000)
+            else:
+                self.bubble.show_notice("Clipboard changed", "Kept your newer copy. Use the tray to retry.")
+        elif state == "voice_messenger_ready":
+            self.bubble.show_notice("Text copied", "No attachment? Drag this bar into the chat.",
+                                    glyph="copy", attachment=self.engine.messenger_attachment, visible_ms=10000)
         elif state == "voice_text_ready":
             self.bubble.show_notice("Text copied", "Press Ctrl+V to paste.", glyph="copy")
         elif state == "voice_missing":
@@ -1053,9 +1171,7 @@ class TrayApp:
         elif state == "voice_interrupted":
             self.bubble.show_notice("Recording interrupted", "Check the saved audio in Open voice notes.")
         elif state == "voice_saved":
-            self.bubble.show_notice("Voice note saved", "Check your draft before pasting.",
-                                    recovery=self.recovery_note(), mp3=getattr(self.engine, "last_voice_whatsapp", False) is True,
-                                    visible_ms=8000)
+            self.show_recovery("Voice note saved", "Check your draft before attaching.", visible_ms=8000)
         elif state == "voice_failed":
             self.bubble.show_notice("Could not save voice note", "Check the microphone and available disk space.")
         elif state == "voice_cancelled":
@@ -1068,13 +1184,13 @@ class TrayApp:
             self.bubble.show_notice("Not cleaned up")
         elif state == "no_microphone":
             self.bubble.show_notice(
-                "No microphone found", "Connect your headset or plug in a microphone. Click here for Settings.",
-                glyph="mic-off", visible_ms=NO_MICROPHONE_VISIBLE_MS, opens_microphone_settings=True,
+                "No microphone found", "Connect your headset or plug in a microphone.",
+                glyph="mic-off", visible_ms=NO_MICROPHONE_VISIBLE_MS,
             )
         elif state == "microphone_unavailable":
             self.bubble.show_notice(
-                "Could not open the microphone", "Click here to choose another one in Settings.",
-                glyph="mic-off", visible_ms=NO_MICROPHONE_VISIBLE_MS, opens_microphone_settings=True,
+                "Could not open the microphone", "Right-click the tray icon and choose Settings to change microphones.",
+                glyph="mic-off", visible_ms=NO_MICROPHONE_VISIBLE_MS,
             )
         else:
             if state in {"recording", "voice_recording"}:
@@ -1088,22 +1204,11 @@ class TrayApp:
         self.bridge.recordings_changed.emit()
 
     def on_bubble_click(self) -> None:
-        """The floating bubble stops a running recording; otherwise it opens settings."""
-        state = self.engine.state
-        if state == "recording":
+        if self.engine.state == "recording":
             if self.bubble.voice is True:
                 self.engine.on_voice_shortcut()
             else:
                 self.engine.on_shortcut()
-        elif state == "idle":
-            if self.bubble.opens_microphone_settings:
-                self.open_settings("dictate")
-            else:
-                self.open_settings()
-
-    def on_tray_activated(self, reason) -> None:
-        if reason in (QSystemTrayIcon.ActivationReason.Trigger, QSystemTrayIcon.ActivationReason.DoubleClick):
-            self.open_settings()
 
     def on_color_scheme_changed(self, *_args) -> None:
         apply_theme(self.qt)
@@ -1134,10 +1239,31 @@ class TrayApp:
         else:
             self.engine.on_shortcut()
 
+    def hide_guide(self):
+        if self.guide:
+            self.guide.close()
+
+    def show_guide(self, *, automatic=False):
+        from quick_guide import QuickGuide
+        if automatic and (QuickGuide.seen() or self.recording_busy()):
+            return
+        if self.guide and self.guide.isVisible():
+            self.guide.raise_()
+            return
+        self.guide = QuickGuide(self, automatic)
+        self.guide.show()
+
+    def offer_guide(self):
+        self.show_guide(automatic=True)
+
     def install_hotkey(self) -> None:
+        if self.video_hotkeys and self.video_hotkeys.current:
+            self.video_hotkeys.clear()
         self.hotkeys.set_hotkey(self.config.shortcut)
         self.voice_hotkeys.set_hotkey(self.config.voice_shortcut or None)
         self.voice_text_hotkeys.set_hotkey(self.config.voice_text_shortcut or None)
+        if self.video_hotkeys:
+            self.video_hotkeys.set_hotkey(self.config.video_shortcut or None)
         self.hotkey_error = None
 
     def remove_hotkey(self) -> None:
@@ -1145,6 +1271,8 @@ class TrayApp:
             self.hotkeys.clear()
             self.voice_hotkeys.clear()
             self.voice_text_hotkeys.clear()
+            if self.video_hotkeys:
+                self.video_hotkeys.clear()
         except Exception as exc:
             logging.warning("Could not release hotkey: %s", exc)
 
@@ -1222,12 +1350,16 @@ class TrayApp:
         return autostart_enabled()
 
     def suspend_hotkey(self) -> None:
+        if self.video and self.video.state != "idle":
+            raise RuntimeError("Finish the screen video before changing shortcuts.")
         self.remove_hotkey()
 
     def resume_hotkey(self) -> None:
         self.install_hotkey()
 
     def apply_settings(self, new_config: Config) -> None:
+        if self.video and self.video.state != "idle":
+            raise RuntimeError("Finish the screen video before saving settings.")
         previous = self.config
         # Microphones in the priority list may be disconnected; each recording
         # uses the first one that is there.
@@ -1241,7 +1373,7 @@ class TrayApp:
             # Keep everything else, but fall back to the shortcut that worked.
             self.config = dataclasses.replace(
                 new_config, shortcut=previous.shortcut, voice_shortcut=previous.voice_shortcut,
-                voice_text_shortcut=previous.voice_text_shortcut,
+                voice_text_shortcut=previous.voice_text_shortcut, video_shortcut=previous.video_shortcut,
             )
             self.engine.update_config(self.config)
             save_config(self.config)
@@ -1290,6 +1422,7 @@ class TrayApp:
             self.player.release()
             self.recordings.clear()
             self.history.clear()
+            self.engine.last_voice_transcript = ""
 
     def test_api_key(self, api_key: str) -> str:
         client = Groq(api_key=api_key)
@@ -1370,11 +1503,12 @@ class TrayApp:
             f", {age:.0f} ms after launch" if age is not None else "",
         )
 
-        if not self.config.api_key or "--settings" in sys.argv or self.hotkey_error:
-            QTimer.singleShot(250, self.open_settings)
+        if not self.config.api_key and not self.hotkey_error:
+            self.tray.showMessage(APP_NAME, "Right-click the tray icon and choose Settings to enter your Groq API key.")
         if self.hotkey_error:
             error = self.hotkey_error
             QTimer.singleShot(400, lambda: message("error", error))
+        QTimer.singleShot(100, self.offer_guide)
         QTimer.singleShot(2500, self.check_for_updates_auto)
         QTimer.singleShot(5000, updater.confirm_startup_and_cleanup)
 
@@ -1440,6 +1574,9 @@ class TrayApp:
             message("error", f"Could not open the log file:\n{config_store.LOG_PATH}")
 
     def restart(self) -> None:
+        if self.video and self.video.state != "idle":
+            self.tray.showMessage(APP_NAME, "Stop or discard the screen video first.")
+            return
         env = os.environ.copy()
         env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
         creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -1450,6 +1587,8 @@ class TrayApp:
         self.hotkeys.stop()
         self.voice_hotkeys.stop()
         self.voice_text_hotkeys.stop()
+        if self.video_hotkeys:
+            self.video_hotkeys.stop()
         release_single_instance_lock()
         try:
             if getattr(sys, "frozen", False):
@@ -1471,6 +1610,9 @@ class TrayApp:
         self.quit()
 
     def quit(self) -> None:
+        if self.video and self.video.state != "idle":
+            self.tray.showMessage(APP_NAME, "Stop or discard the screen video first.")
+            return
         self.startup_finished = True
         self.splash.destroy_splash()
         if self.settings_window is not None:
@@ -1479,6 +1621,8 @@ class TrayApp:
         self.hotkeys.stop()
         self.voice_hotkeys.stop()
         self.voice_text_hotkeys.stop()
+        if self.video_hotkeys:
+            self.video_hotkeys.stop()
         self.stop_microphone_test()
         self.player.release()
         self.engine.shutdown()
@@ -1491,6 +1635,15 @@ class TrayApp:
 
 
 def main() -> None:
+    if sys.argv[1:] == ["--video-self-test"]:
+        import tempfile
+        from video_self_test import run
+        qt = QApplication.instance() or QApplication(sys.argv)
+        with tempfile.TemporaryDirectory() as folder:
+            run(qt, Path(folder))
+            run(qt, Path(folder), cancel=True)
+            run(qt, Path(folder), demo=True)
+        return
     if not acquire_single_instance_lock():
         return
 

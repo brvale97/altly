@@ -100,16 +100,6 @@ function Fg-Step([string]$Step) {
     $title = if ($isTarget -or $name -eq 'GroqInsertDictation') { [E2E]::ForegroundTitle() } else { '' }
     $script:result.foreground += @{ step = $Step; target = $isTarget; process = $name; title = $title }
 }
-function Close-FirstRunSettings {
-    # Without an API key the app opens Settings once after startup (first-run behaviour); close it.
-    $deadline = (Get-Date).AddSeconds(8)
-    while ((Get-Date) -lt $deadline) {
-        $h = [E2E]::Find('Groq Insert Dictation settings')
-        if ($h -ne [IntPtr]::Zero) { [E2E]::PostMessage($h, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null; Start-Sleep -Milliseconds 600; return $true }
-        Start-Sleep -Milliseconds 200
-    }
-    return $false
-}
 function Shot-Window([IntPtr]$Hwnd, [string]$File) {
     $r = New-Object E2E+RECT; [E2E]::GetWindowRect($Hwnd, [ref]$r) | Out-Null
     $bmp = New-Object Drawing.Bitmap(($r.Right - $r.Left), ($r.Bottom - $r.Top)); $g = [Drawing.Graphics]::FromImage($bmp); $dc = $g.GetHdc()
@@ -126,7 +116,7 @@ try {
     $appProcess = Start-Process -FilePath $App -WorkingDirectory (Split-Path $App) -PassThru
     if (-not (Wait-Until { Log-Has 'Startup ready' } 30)) { throw 'App did not finish startup' }
     $result.startup = (Select-String -Path "$profileDir\app.log" -Pattern 'Startup ready' | Select-Object -Last 1).Line
-    $result.closed_first_run_settings = Close-FirstRunSettings
+    if ([E2E]::Find('Groq Insert Dictation settings') -ne [IntPtr]::Zero) { throw 'Unexpected Settings window' }
     if (-not (Focus-Target)) { throw 'Target window could not get the focus' }
     Fg-Step 'before shortcut'
     # 1. Shortcut starts and stops; the first transcript is pasted.

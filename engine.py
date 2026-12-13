@@ -51,7 +51,7 @@ from speech_detection import (
 from text_cleanup import CleanupError, clean_transcript, compose_cleanup_prompt
 from windows_paste import paste_clipboard
 from voice_clipboard import replace_if_unchanged
-from voice_note import VoiceNote, VoiceWriter
+from voice_note import SavedVoice, VoiceNote, VoiceWriter
 
 try:
     import winsound
@@ -453,7 +453,9 @@ class DictationEngine:
         self.refresh_inputs = refresh_inputs or (lambda: None)
         self.client = make_client(config.api_key)
         self.last_voice_path: Path | None = None
-        self.last_voice_whatsapp = False
+        self.last_voice_transcript = ""
+        self.last_voice_mp3 = False
+        self.messenger_attachment: SavedVoice | None = None
         self.last_voice_time = 0.0
         self.last_voice_stat = None
         self._auto_path: Path | None = None
@@ -483,6 +485,8 @@ class DictationEngine:
         with self.lock:
             if not config.auto_transcribe_voice:
                 self._auto_path = None
+            if not config.voice_text_history:
+                self.last_voice_transcript = ""
             self.config = config
             self.client = make_client(config.api_key)
 
@@ -596,7 +600,8 @@ class DictationEngine:
             if not part or set(part) == {"*"}:
                 return "voice_text_failed"
             parts.append(part)
-        if auto and self._auto_path != path:
+        if auto and self._auto_path != path and not (
+                config.voice_text_history and self.config.voice_text_history and self.config.auto_transcribe_voice):
             return "idle"
         if not parts:
             raise NoSpeechDetected()
@@ -606,11 +611,28 @@ class DictationEngine:
         copied = clipboard_text(append_trailing_space(text))
         if auto:
             sequence, ready_at = auto
+            # Keep the transcript even when the file paste was blocked or the
+            # clipboard was taken over. Never paste the backup automatically.
+            with self.lock:
+                keep = (config.voice_text_history and self.config.voice_text_history
+                        and self.config.auto_transcribe_voice and not self._closed.is_set())
+                if keep and self.last_voice_path == path:
+                    self.last_voice_transcript = copied
+            if keep:
+                try:
+                    self.transcript_callback(text)
+                except Exception:
+                    logging.warning("Could not save voice transcript in History")
             self._closed.wait(max(0, ready_at - time.monotonic()))
             with self.lock:
                 if self._closed.is_set() or self.state != "idle" or self._auto_path != path:
                     return "idle"
-                if not replace_if_unchanged(sequence, copied):
+                try:
+                    replaced = bool(sequence) and replace_if_unchanged(sequence, copied, history=keep)
+                except OSError:
+                    logging.warning("Clipboard busy after voice transcription")
+                    replaced = False
+                if not replaced:
                     return "voice_clipboard_changed"
             return "voice_text_ready"
         pyperclip.copy(copied)
@@ -648,6 +670,8 @@ class DictationEngine:
                 self.notify("Use the shortcut that started this recording to stop it.")
             elif state == "recording":
                 self.stop_recording()
+            elif state == "video":
+                self.notify("Finish the screen video before starting a voice recording.")
             elif state == "testing":
                 self.notify("Microphone test in progress. Stop the test in Settings.")
             else:
@@ -671,7 +695,9 @@ class DictationEngine:
             if voice:
                 # A cancelled or failed attempt must never upload an older note.
                 self.last_voice_path = None
-                self.last_voice_whatsapp = False
+                self.last_voice_transcript = ""
+                self.last_voice_mp3 = False
+                self.messenger_attachment = None
                 session = RecordingSession(
                     input_device=None, sample_rate=16_000, channels=1, model="", language="", prompt="",
                     word_replacements=(), paste_after_transcription=False, remove_final_period=False,
@@ -1026,15 +1052,22 @@ class DictationEngine:
             if for_text:
                 logging.info("Voice delivery: explicit text conversion, no WAV paste")
                 return  # The caller owns the processing state until the text is ready.
-            pasted = note.deliver(path)
-            self.last_voice_whatsapp = note.whatsapp
+            try:
+                pasted = note.deliver(path)
+            except Exception as exc:
+                logging.warning("Voice delivery failed (%s), recording saved", type(exc).__name__)
+                pasted = False
+                note.clipboard_replaced = True
+            self.last_voice_mp3 = note.uses_mp3
+            self.messenger_attachment = note.messenger_attachment
             if note.interrupted:
                 state = "voice_interrupted"
-            elif note.clipboard_replaced:
-                state = "voice_saved"
-            elif note.paste_sequence and self.config.auto_transcribe_voice:
+            elif self.config.auto_transcribe_voice and (
+                    self.config.voice_text_history or (note.paste_sequence and not note.clipboard_replaced)):
                 state = "voice_transcribing" if pasted else "voice_recovering"
                 auto_path = path
+            elif note.clipboard_replaced:
+                state = "voice_saved"
             elif note.unconfirmed:
                 state = "voice_unconfirmed"
             elif not pasted and note.mode == "t3":
@@ -1053,9 +1086,12 @@ class DictationEngine:
                 self.emit_state(state)
                 if auto_path is not None:
                     recovery = ""
-                    if not pasted:
+                    if note.messenger_attachment:
+                        recovery = "voice_messenger_ready"
+                    elif not pasted:
                         recovery = "voice_check_draft" if note.unconfirmed else "voice_text_only"
-                    threading.Thread(target=self._auto_transcribe, args=(auto_path, note.paste_sequence, recovery),
+                    sequence = 0 if note.clipboard_replaced else note.paste_sequence
+                    threading.Thread(target=self._auto_transcribe, args=(auto_path, sequence, recovery),
                                      name="voice-after-recording", daemon=True).start()
 
     def audio_callback(self, indata, frames, time_info, status) -> None:

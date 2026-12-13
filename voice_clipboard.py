@@ -25,10 +25,14 @@ def copy_file(path: Path, *, expected: int | None = None) -> int:
     return _publish(CF_HDROP, drop_files(path), expected)
 
 
-def replace_if_unchanged(sequence: int, text: str) -> bool:
+def copy_transcript(text: str, *, history: bool, expected: int | None = None) -> int:
+    return _publish(CF_UNICODETEXT, (text + "\0").encode("utf-16-le"), expected, history=history)
+
+
+def replace_if_unchanged(sequence: int, text: str, *, history: bool = False) -> bool:
     if not sequence:
         return False
-    return bool(_publish(CF_UNICODETEXT, (text + "\0").encode("utf-16-le"), sequence))
+    return bool(copy_transcript(text, expected=sequence, history=history))
 
 
 def clipboard_sequence() -> int:
@@ -37,7 +41,7 @@ def clipboard_sequence() -> int:
     return user.GetClipboardSequenceNumber()
 
 
-def _publish(format_id: int, data: bytes, expected: int | None = None) -> int:
+def _publish(format_id: int, data: bytes, expected: int | None = None, *, history: bool = False) -> int:
     user = ctypes.WinDLL("user32", use_last_error=True)
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     user.CreateWindowExW.argtypes = [w.DWORD, w.LPCWSTR, w.LPCWSTR, w.DWORD, ctypes.c_int,
@@ -84,11 +88,19 @@ def _publish(format_id: int, data: bytes, expected: int | None = None) -> int:
                 return 0
             if not user.EmptyClipboard():
                 raise ctypes.WinError(ctypes.get_last_error())
-            # Opt out of Windows clipboard history and cloud sync. Both take
-            # DWORD zero. Leave the file available locally for manual Ctrl+V.
+            # Zero DWORDs opt out. Only opted-in transcripts may enter local
+            # clipboard history. Never allow cloud sync or file history.
             for name in ("CanIncludeInClipboardHistory", "CanUploadToCloudClipboard"):
                 fmt = user.RegisterClipboardFormatW(name)
                 flag = kernel.GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, 4)
+                if flag and name == "CanIncludeInClipboardHistory" and history and format_id == CF_UNICODETEXT:
+                    ptr = kernel.GlobalLock(flag)
+                    if not ptr:
+                        error = ctypes.get_last_error()
+                        kernel.GlobalFree(flag)
+                        raise ctypes.WinError(error)
+                    w.DWORD.from_address(ptr).value = 1
+                    kernel.GlobalUnlock(flag)
                 if not flag or not fmt or not user.SetClipboardData(fmt, flag):
                     error = ctypes.get_last_error()
                     if flag:

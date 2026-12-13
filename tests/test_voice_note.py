@@ -166,7 +166,7 @@ class VoiceNoteTests(unittest.TestCase):
             self._wait_auto()
             note.deliver.assert_called_once_with(self.engine.last_voice_path)
             self.assertEqual(self.engine.client.audio.transcriptions.calls, 1)
-            replace.assert_called_once_with(87, "Hele opname ")
+            replace.assert_called_once_with(87, "Hele opname ", history=False)
             self.copy.assert_not_called()
             paste.assert_not_called()
             self.assertEqual(self.states[-2:], ["voice_transcribing", "voice_text_ready"])
@@ -185,6 +185,31 @@ class VoiceNoteTests(unittest.TestCase):
             self.assertIsNone(self.engine._auto_path)
             self.assertEqual(self.engine.client.audio.transcriptions.calls, 0)
 
+    def test_opted_in_history_survives_delivery_failures_without_clobbering_clipboard(self):
+        for case in ("changed", "no token", "busy", "delivery error", "ok"):
+            self.states.clear()
+            note = self._auto_setup()
+            self.engine.config.voice_text_history = True
+            self.engine.transcript_callback = mock.Mock()
+            note.deliver.return_value = False
+            note.clipboard_replaced = case == "changed"
+            if case == "delivery error":
+                note.deliver.side_effect = OSError("busy")
+            if case == "no token":
+                note.paste_sequence = 0
+            with mock.patch.object(engine, "VOICE_PASTE_GRACE_SECONDS", 0), \
+                    mock.patch.object(engine, "replace_if_unchanged", return_value=True,
+                                      side_effect=OSError if case == "busy" else None) as replace:
+                self.engine.stop_recording()
+                self._wait_auto()
+            self.engine.transcript_callback.assert_called_once_with("Hele opname")
+            self.assertEqual(self.engine.last_voice_transcript, "Hele opname ")
+            if case in ("ok", "busy"):
+                replace.assert_called_once_with(87, "Hele opname ", history=True)
+            else:
+                replace.assert_not_called()
+            self.assertEqual(self.states[-1], "voice_text_only" if case == "ok" else "voice_clipboard_changed")
+
     def test_auto_still_copies_text_and_offers_recovery_after_missing_paste(self):
         for uncertain in (False, True):
             self.states.clear()
@@ -196,7 +221,7 @@ class VoiceNoteTests(unittest.TestCase):
                     mock.patch.object(engine, "replace_if_unchanged", return_value=True) as replace:
                 self.engine.stop_recording()
                 self._wait_auto()
-                replace.assert_called_once_with(87, "Hele opname ")
+                replace.assert_called_once_with(87, "Hele opname ", history=False)
                 result = "voice_check_draft" if uncertain else "voice_text_only"
                 self.assertEqual(self.states[-2:], ["voice_recovering", result])
                 self.assertEqual(self.engine.client.audio.transcriptions.calls, 1)
@@ -395,6 +420,38 @@ class VoiceNoteTests(unittest.TestCase):
             self.assertEqual(voice_note.target_mode(app, True), "")
         self.assertEqual(voice_note.target_mode("T3 Code (Beta).exe", False), "t3")
 
+    def test_messenger_web_pastes_one_mp3_and_keeps_transcript_for_manual_drag(self):
+        self.engine.config.auto_transcribe_voice = True
+        self.engine.config.voice_text_history = True
+        self.engine.client = engine.QaClient(["Hele opname"])
+        self.start()
+        note = self.engine.active_session.voice
+        note.mode, note.window = "web", 123
+        note.editor = voice_note.parse_editor(b"YWJj|@messenger")
+        self.assertTrue(note.editor.messenger)
+        self.assertFalse(note.editor.whatsapp)
+        kb = voice_note.WindowsKeyboard.return_value
+        kb.user32.GetForegroundWindow.return_value = 123
+        kb.held_modifiers.return_value = ()
+        kb.clipboard_free.return_value = True
+        with mock.patch.object(voice_note, "editor_identity", return_value=note.editor), \
+                mock.patch.object(voice_note, "clipboard_sequence", return_value=31), \
+                mock.patch.object(voice_note, "still_copied", return_value=True), \
+                mock.patch.object(engine, "VOICE_PASTE_GRACE_SECONDS", 0), \
+                mock.patch.object(engine, "replace_if_unchanged", return_value=True) as replace:
+            self.engine.stop_recording()
+            self._wait_auto()
+        wav = self.engine.last_voice_path
+        self.assertEqual(wav.read_bytes()[44:], self.pcm.tobytes())
+        mp3 = wav.with_suffix(".mp3")
+        self.file_copy.assert_called_once_with(mp3, expected=31)
+        self.assertEqual(self.engine.messenger_attachment.path, mp3)
+        self.assertEqual(self.engine.client.audio.transcriptions.calls, 1)
+        self.assertEqual(kb.send_key.call_count, 4)
+        replace.assert_called_once_with(87, "Hele opname ", history=True)
+        self.assertEqual(self.states[-1], "voice_messenger_ready")
+        self.copy.assert_not_called()
+
     def test_whatsapp_pastes_one_mp3_and_transcribes_original_wav(self):
         self.engine.config.auto_transcribe_voice = True
         self.engine.client = engine.QaClient(["Hele opname"])
@@ -423,8 +480,8 @@ class VoiceNoteTests(unittest.TestCase):
         self.assertTrue(mp3.read_bytes().startswith(b"\xff"))
         self.assertLess(mp3.stat().st_size, wav.stat().st_size)
         self.assertEqual(kb.send_key.call_count, 4)
-        self.assertTrue(self.engine.last_voice_whatsapp)
-        replace.assert_called_once_with(87, "Hele opname ")
+        self.assertTrue(self.engine.last_voice_mp3)
+        replace.assert_called_once_with(87, "Hele opname ", history=False)
         self.assertEqual(self.engine.client.audio.transcriptions.calls, 1)
         self.copy.assert_not_called()
         saved, = voice_note.recent_voices(wav.parent)

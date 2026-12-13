@@ -762,6 +762,12 @@ class SettingsWindow(QWidget):
             "Hover over the recorder for Transcribe, or right-click to discard. "
             "T3 Code can upload a WAV before you send. Above 50 MiB of audio, T3 gets a path instead.",
             "hint", wrap=True))
+        shortcut_card.body.addWidget(label("Screen video with microphone", "hint"))
+        self.video_shortcut = QLineEdit(config.video_shortcut)
+        self.video_shortcut.setPlaceholderText("Disabled")
+        self.video_shortcut.setAccessibleName("Screen video shortcut")
+        self.video_shortcut.textEdited.connect(lambda _text: self.mark_dirty())
+        shortcut_card.body.addWidget(self.video_shortcut)
         shortcut_card.body.addWidget(label("Manual transcription shortcut (optional)", "hint"))
         self.voice_text_shortcut = QLineEdit(config.voice_text_shortcut)
         self.voice_text_shortcut.setPlaceholderText("Disabled")
@@ -777,7 +783,7 @@ class SettingsWindow(QWidget):
         self.chat_paste_switch.toggled.connect(lambda _checked: self.mark_dirty())
         shortcut_card.body.addWidget(self.chat_paste_switch)
         shortcut_card.body.addWidget(label(
-            "Focus the message box in WhatsApp (MP3), Signal, Messenger or another supported chat (WAV). "
+            "Focus the message box in WhatsApp or Messenger Web (MP3), Signal or another supported chat (WAV). "
             "The chat app may upload the attachment before you send. Check the recipient.",
             "hint", wrap=True))
         self.voice_auto_switch = ToggleSwitch(
@@ -789,6 +795,14 @@ class SettingsWindow(QWidget):
             "Sends the recording to Groq when you stop, even if the attachment was not pasted or "
             "you never send the message. Anything you copy in the meantime stays on the clipboard.",
             "hint", wrap=True))
+        self.voice_history_switch = ToggleSwitch(
+            "Keep voice transcripts in Win+V and History", config.voice_text_history,
+        )
+        self.voice_history_switch.toggled.connect(lambda _checked: self.mark_dirty())
+        shortcut_card.body.addWidget(self.voice_history_switch)
+        shortcut_card.body.addWidget(label(
+            "Saves automatic transcripts in local History. Windows clipboard history must be on for Win+V. "
+            "Clear each history separately.", "hint", wrap=True))
         page.addWidget(shortcut_card)
 
         mic_card = Card(
@@ -1778,6 +1792,11 @@ class SettingsWindow(QWidget):
                 raise ValueError("Use a modifier such as Alt for voice transcription.")
             if voice_text in (normalized_shortcut, voice):
                 raise ValueError("Choose a separate shortcut for voice transcription.")
+        video = normalize_hotkey_text(self.video_shortcut.text())
+        if video:
+            parsed = validate_hotkey(video)
+            if not parsed.modifiers or any(parsed == validate_hotkey(k) for k in (normalized_shortcut, voice, voice_text) if k):
+                raise ValueError("Choose a separate shortcut with a modifier such as Alt for screen video.")
         normalized_words = normalize_custom_words(self.custom_words)
         normalized_replacements = normalize_word_replacements(self.word_replacements)
         prompt = self.prompt_value()
@@ -1793,7 +1812,9 @@ class SettingsWindow(QWidget):
             word_replacements=normalized_replacements,
             shortcut=normalized_shortcut,
             voice_shortcut=voice,
+            video_shortcut=video,
             primary_for_voice=self.primary_voice_switch.isChecked(),
+            voice_text_history=self.voice_history_switch.isChecked(),
             voice_text_shortcut=voice_text,
             auto_transcribe_voice=self.voice_auto_switch.isChecked(),
             paste_voice_in_chats=self.chat_paste_switch.isChecked(),
@@ -1831,6 +1852,7 @@ class SettingsWindow(QWidget):
             self.original = self.controller.config
             self.dirty = (normalize_hotkey_text(self.shortcut_entry.text()) != self.original.shortcut
                           or normalize_hotkey_text(self.voice_shortcut.text()) != self.original.voice_shortcut
+                          or normalize_hotkey_text(self.video_shortcut.text()) != self.original.video_shortcut
                           or normalize_hotkey_text(self.voice_text_shortcut.text()) != self.original.voice_text_shortcut)
             if self.dirty:
                 self.set_status("Only the shortcut was not saved.", dirty_style=True)

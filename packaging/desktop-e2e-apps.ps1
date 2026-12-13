@@ -111,16 +111,6 @@ function Dictate([IntPtr]$Hwnd, [string]$Stop) {
     Start-Sleep -Milliseconds 700
     return @{ focus_while_recording = $during; focus_after_stop = $afterStop; stop = $Stop; focus_after_paste = ([E2E]::Foreground() -eq $root) }
 }
-function Close-FirstRunSettings {
-    # Without an API key the app opens Settings once after startup (first-run behaviour); close it.
-    $deadline = (Get-Date).AddSeconds(8)
-    while ((Get-Date) -lt $deadline) {
-        $h = [E2E]::Find('Groq Insert Dictation settings')
-        if ($h -ne [IntPtr]::Zero) { [E2E]::PostMessage($h, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null; Start-Sleep -Milliseconds 600; return $true }
-        Start-Sleep -Milliseconds 200
-    }
-    return $false
-}
 function Shot-Window([IntPtr]$Hwnd, [string]$File) {
     $r = New-Object E2E+RECT; [E2E]::GetWindowRect($Hwnd, [ref]$r) | Out-Null
     $bmp = New-Object Drawing.Bitmap(($r.Right - $r.Left), ($r.Bottom - $r.Top)); $g = [Drawing.Graphics]::FromImage($bmp); $dc = $g.GetHdc()
@@ -129,7 +119,7 @@ function Shot-Window([IntPtr]$Hwnd, [string]$File) {
 $appProcess = Start-Process -FilePath $App -WorkingDirectory (Split-Path $App) -PassThru
 try {
     if (-not (Wait-Until { (Log-Count 'Startup ready') -ge 1 } 30)) { throw 'App did not finish startup' }
-    $result.closed_first_run_settings = Close-FirstRunSettings
+    if ([E2E]::Find('Groq Insert Dictation settings') -ne [IntPtr]::Zero) { throw 'Unexpected Settings window' }
 
     # Word: new document through COM, read back from the document, closed without saving.
     $entry = [ordered]@{}

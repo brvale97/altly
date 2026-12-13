@@ -61,9 +61,29 @@ class ConfigStoreTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             self.patched(directory, try_read_api_key_from_keyring=lambda: (True, ""))
             self.assertFalse(config_store.load_config().primary_for_voice)
+            self.assertFalse(config_store.load_config().voice_text_history)
             for enabled in (True, False):
-                config_store.save_config(config_store.Config(api_key="", primary_for_voice=enabled))
+                config_store.save_config(config_store.Config(api_key="", primary_for_voice=enabled,
+                                                             voice_text_history=enabled, voice_shortcut=""))
                 self.assertIs(config_store.load_config().primary_for_voice, enabled)
+                self.assertIs(config_store.load_config().voice_text_history, enabled)
+                self.assertEqual(config_store.load_config().voice_shortcut, "")
+
+    def test_video_defaults_and_existing_bindings(self):
+        for data, voice, video in (
+            ({}, "alt+z", "alt+x"),
+            ({"shortcut":"alt+z", "primary_for_voice":True, "voice_shortcut":""}, "", "alt+x"),
+            ({"voice_shortcut":"alt+x"}, "alt+x", ""),
+            ({"shortcut":"alt+x"}, "alt+z", ""),
+            ({"voice_text_shortcut":"alt+x"}, "alt+z", ""),
+            ({"video_shortcut":"ctrl+f8"}, "alt+z", "ctrl+f8"),
+            ({"video_shortcut":""}, "alt+z", ""),
+        ):
+            with self.subTest(data=data):
+                _, _, loaded = self.load_settings(data)
+                self.assertEqual((loaded.voice_shortcut, loaded.video_shortcut), (voice, video))
+                config_store.save_config(loaded)
+                self.assertEqual(config_store.load_config(), loaded)
 
     def test_voice_shortcuts_can_be_disabled(self):
         with tempfile.TemporaryDirectory() as directory:

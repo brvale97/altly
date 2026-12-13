@@ -9,3 +9,15 @@ PySide6-Essentials==6.11.2
 sounddevice==0.5.5
 truststore==0.10.4
 onnxruntime==1.31.0
+av==19.1.0
+winrt-runtime==4.2.1
+winrt-Windows.Graphics.Capture==4!10.0.28000.3231
+winrt-Windows.Graphics.Capture.Interop==4.0.0
+winrt-Windows.Graphics==4!10.0.28000.3231
+winrt-Windows.Graphics.DirectX==4!10.0.28000.3231
+winrt-Windows.Graphics.DirectX.Direct3D11.Interop==4.1.0
+winrt-Windows.Graphics.Imaging==4!10.0.28000.3231
+winrt-Windows.Foundation==4!10.0.28000.3231
+winrt-Windows.Foundation.Collections==4!10.0.28000.3231
+winrt-Windows.Graphics.DirectX.Direct3D11==4!10.0.28000.3231
+winrt-Windows.Storage.Streams==4!10.0.28000.3231
