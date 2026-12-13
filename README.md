@@ -406,6 +406,12 @@ or click the recording indicator to stop. Right-click the indicator to discard.
 Change the voice shortcut in Settings under Dictate, or clear it to disable
 the shortcut. The tray menu can also start a voice note.
 
+To use either shortcut for the same recording, enable **Settings → Dictate →
+Use the main shortcut for voice notes too**. For example, start with Alt+Z
+and stop with Alt+X, or use the same shortcut twice. Hover over the recorder
+and click **Transcribe** for text only. Turn the option off to restore
+dictation on the main shortcut. This preference is off by default.
+
 The app saves a mono 16 kHz PCM WAV in the app data folder under
 `voice-notes`. Use **Open voice notes** in the tray to manage these files.
 They stay on this PC until you remove them. They are separate from transcription
@@ -490,7 +496,7 @@ or copying something else takes priority over a pending transcript.
 
 ### Turn a voice note into text
 
-If you meant to dictate, press your regular dictation shortcut (for example
+When the main shortcut is set to dictation, press it (for example
 **Alt+Z**) while recording with **Alt+X**. This stops the recording and
 transcribes it from the beginning with Groq. With automatic paste enabled,
 the app pastes only the text in the original window. If focus changed, look

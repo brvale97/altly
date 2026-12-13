@@ -134,7 +134,8 @@ class ShortcutReliabilityContractTests(unittest.TestCase):
     def test_shortcut_uses_register_hotkey_with_no_repeat(self) -> None:
         self.assertIn("user32.RegisterHotKey(", HOTKEYS_SOURCE)
         self.assertIn("MOD_NOREPEAT", HOTKEYS_SOURCE)
-        self.assertIn("HotkeyListener(self.engine.on_shortcut)", APP_SOURCE)
+        self.assertIn("HotkeyListener(self.on_primary_shortcut)", APP_SOURCE)
+        self.assertIn("HotkeyListener(self.engine.on_voice_shortcut)", APP_SOURCE)
 
     def test_shortcut_handler_never_blocks_the_reporting_thread(self) -> None:
         start = ENGINE_SOURCE.index("    def on_shortcut(self) -> None:")

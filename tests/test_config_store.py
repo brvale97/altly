@@ -57,6 +57,14 @@ class ConfigStoreTests(unittest.TestCase):
             self.assertTrue(config_store.load_config().auto_transcribe_voice)
             self.assertTrue(config_store.load_config().paste_voice_in_chats)
 
+    def test_primary_for_voice_is_opt_in_and_persists(self):
+        with tempfile.TemporaryDirectory() as directory:
+            self.patched(directory, try_read_api_key_from_keyring=lambda: (True, ""))
+            self.assertFalse(config_store.load_config().primary_for_voice)
+            for enabled in (True, False):
+                config_store.save_config(config_store.Config(api_key="", primary_for_voice=enabled))
+                self.assertIs(config_store.load_config().primary_for_voice, enabled)
+
     def test_voice_shortcuts_can_be_disabled(self):
         with tempfile.TemporaryDirectory() as directory:
             self.patched(directory, try_read_api_key_from_keyring=lambda: (True, ""))

@@ -751,9 +751,15 @@ class SettingsWindow(QWidget):
         self.voice_shortcut.setAccessibleName("Voice note shortcut")
         self.voice_shortcut.textEdited.connect(lambda _text: self.mark_dirty())
         shortcut_card.body.addWidget(self.voice_shortcut)
+        self.primary_voice_switch = ToggleSwitch(
+            "Use the main shortcut for voice notes too", config.primary_for_voice,
+        )
+        self.primary_voice_switch.toggled.connect(lambda _checked: self.mark_dirty())
+        shortcut_card.body.addWidget(self.primary_voice_switch)
         shortcut_card.body.addWidget(label(
-            "Press once to start, again to stop. Right-click the recorder to discard. "
-            "Press the dictation shortcut during a voice note to transcribe it instead. "
+            "With this on, either shortcut starts or stops the same voice note. "
+            "Turn it off to use the main shortcut for dictation. "
+            "Hover over the recorder for Transcribe, or right-click to discard. "
             "T3 Code can upload a WAV before you send. Above 50 MiB of audio, T3 gets a path instead.",
             "hint", wrap=True))
         shortcut_card.body.addWidget(label("Manual transcription shortcut (optional)", "hint"))
@@ -1787,6 +1793,7 @@ class SettingsWindow(QWidget):
             word_replacements=normalized_replacements,
             shortcut=normalized_shortcut,
             voice_shortcut=voice,
+            primary_for_voice=self.primary_voice_switch.isChecked(),
             voice_text_shortcut=voice_text,
             auto_transcribe_voice=self.voice_auto_switch.isChecked(),
             paste_voice_in_chats=self.chat_paste_switch.isChecked(),

@@ -899,7 +899,7 @@ class TrayApp:
             )
             self.bubble.audio_level_provider = self.engine.get_audio_level
             self.microphone_test: MicrophoneTest | None = None
-            self.hotkeys = HotkeyListener(self.engine.on_shortcut)
+            self.hotkeys = HotkeyListener(self.on_primary_shortcut)
             self.voice_hotkeys = HotkeyListener(self.engine.on_voice_shortcut)
             self.voice_text_hotkeys = HotkeyListener(self.engine.on_voice_text)
             self.bubble.transcribe_button.clicked.connect(self.on_voice_action)
@@ -1128,6 +1128,12 @@ class TrayApp:
         directory.mkdir(parents=True, exist_ok=True)
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(directory)))
 
+    def on_primary_shortcut(self) -> None:
+        if self.config.primary_for_voice:
+            self.engine.on_voice_shortcut()
+        else:
+            self.engine.on_shortcut()
+
     def install_hotkey(self) -> None:
         self.hotkeys.set_hotkey(self.config.shortcut)
         self.voice_hotkeys.set_hotkey(self.config.voice_shortcut or None)
@@ -1310,7 +1316,7 @@ class TrayApp:
                 self.hotkey_error = str(exc)
                 logging.warning("Hotkey unavailable at startup: %s", exc)
             self.tray.show()
-            if self.config.voice_shortcut:
+            if self.config.voice_shortcut or self.config.primary_for_voice:
                 from voice_note import warm_up_editor
                 warm_up_editor()
             self.startup_timer.start()

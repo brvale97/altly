@@ -379,6 +379,16 @@ class SettingsWindowTests(unittest.TestCase):
         self.assertIn("disconnected", window.microphone_result_label.text())
         self.assertFalse(window.microphone_listen_button.isEnabled())
 
+    def test_main_shortcut_can_toggle_voice_notes_without_rebinding(self):
+        _, controller, window = self.open_window(make_config(api_key="test-only", shortcut="alt+z"))
+        self.assertFalse(window.primary_voice_switch.isChecked())
+        window.primary_voice_switch.click()
+        self.assertTrue(window.dirty)
+        window.save()
+        saved, = controller.applied
+        self.assertTrue(saved.primary_for_voice)
+        self.assertEqual((saved.shortcut, saved.voice_shortcut), ("alt+z", "alt+x"))
+
     def test_dictionary_edits_and_save_round_trip(self):
         _, controller, window = self.open_window(make_config(api_key="test-only", shortcut="alt+z"))
         window.select_page("dictionary")

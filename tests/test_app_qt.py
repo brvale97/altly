@@ -415,6 +415,20 @@ class StatusBubbleTests(unittest.TestCase):
 
 
 class TrayBehaviourTests(unittest.TestCase):
+    def test_main_shortcut_dispatches_once_using_current_preference(self):
+        tray = self.tray_with_engine()
+        tray.engine.on_voice_shortcut = mock.Mock()
+        tray.on_primary_shortcut()
+        tray.engine.on_shortcut.assert_called_once_with()
+        tray.config = Config(primary_for_voice=True)
+        tray.on_primary_shortcut()
+        tray.on_primary_shortcut()
+        self.assertEqual(tray.engine.on_voice_shortcut.call_count, 2)
+        tray.engine.on_shortcut.assert_called_once_with()
+        tray.config = Config(primary_for_voice=False)
+        tray.on_primary_shortcut()
+        self.assertEqual(tray.engine.on_shortcut.call_count, 2)
+
     def tray_with_engine(self, state="idle"):
         tray = bare_tray()
         tray.engine = types.SimpleNamespace(
