@@ -16,6 +16,7 @@ import app  # noqa: E402
 from audio_player import PlaybackStatus  # noqa: E402
 from config_store import Config  # noqa: E402
 from PySide6.QtCore import QRect, Qt  # noqa: E402
+from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 
@@ -155,6 +156,9 @@ class StatusBubbleTests(unittest.TestCase):
         self.bubble.transcribe_button.clicked.connect(lambda: requests.append(True))
         self.bubble.set_state("voice_recording")
         button = self.bubble.transcribe_button
+        self.bubble.set_voice_hover(False)
+        self.assertTrue(button.isHidden())
+        self.bubble.set_voice_hover(True)
         self.assertTrue(button.isVisible())
         self.assertEqual(button.focusPolicy(), Qt.FocusPolicy.NoFocus)
         self.assertLess(button.geometry().right(), self.bubble._pill_rect().right() - 40)
@@ -169,6 +173,40 @@ class StatusBubbleTests(unittest.TestCase):
             self.assertTrue(button.isHidden())
         self.bubble.show_notice("Text copied")
         self.assertTrue(button.isHidden())
+
+    def test_compact_voice_has_no_wave_and_keeps_stop_in_place(self):
+        bubble = self.bubble
+        self.levels[:] = [0.8]
+        bubble.set_state("voice_recording")
+        bubble.set_voice_hover(False)
+        bubble.recording_started_at -= 11
+        bubble.wave_tick()
+        self.assertEqual(self.levels, [0.8])
+        self.assertEqual(bubble.elapsed_label(), "00:11")
+        self.assertLess(bubble.pill_size.width(), 150)
+        self.assertEqual(bubble.pill_size.height(), 40)
+        compact = bubble.geometry()
+        bubble.grab()
+        bubble.set_voice_hover(True)
+        self.assertLess(bubble.geometry().left(), compact.left())
+        self.assertEqual(bubble.geometry().right(), compact.right())
+        self.assertEqual(bubble.geometry().bottom(), compact.bottom())
+        bubble.grab()
+        bubble.set_voice_hover(False)
+        self.assertEqual(bubble.geometry(), compact)
+        cancelled = []
+        bubble.on_cancel = lambda: cancelled.append(True)
+        stop = bubble._pill_rect().toRect().adjusted(0, 0, -20, 0)
+        point = stop.topRight()
+        point.setY(stop.center().y())
+        QTest.mouseClick(bubble, Qt.MouseButton.RightButton, pos=point)
+        self.assertEqual(cancelled, [True])
+        self.assertFalse(self.clicks)
+        QTest.mouseClick(bubble, Qt.MouseButton.LeftButton, pos=point)
+        self.assertEqual(self.clicks, [True])
+        bubble.set_state("recording")
+        self.assertEqual(bubble.wave_timer.interval(), app.WAVE_TICK_MS)
+        self.assertFalse(self.levels)
 
     def test_notice_hides_after_a_few_seconds(self):
         self.bubble.show_notice("Transcript too short")

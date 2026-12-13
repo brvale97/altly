@@ -470,8 +470,9 @@ transcribes it from the beginning with Groq. With automatic paste enabled,
 the app pastes only the text in the original window. If focus changed, look
 for **Text copied** and paste manually. The app never presses Enter.
 
-For clipboard-only conversion, press **Alt+Shift+X** or click **Transcribe**
-during recording. You can also click **Transcribe** on the "Voice note copied" notice
+During recording the small bar shows a red dot, elapsed time and a stop button.
+For clipboard-only conversion, press **Alt+Shift+X** or hover over the bar
+and click **Transcribe**. You can also click **Transcribe** on the "Voice note copied" notice
 for eight seconds, or use the shortcut for two minutes after stopping. Later,
 use **Transcribe last voice note with Groq** in the tray. This works for the
 most recent note in the current session until you start another voice note.
