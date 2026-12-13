@@ -20,7 +20,7 @@ import keyring
 from dictation_core import normalize_custom_words, normalize_word_replacements
 from text_cleanup import DEFAULT_CLEANUP_MODEL, normalize_cleanup_prompt
 
-APP_VERSION = "0.2.11"
+APP_VERSION = "0.2.11.1"
 APP_NAME = "Groq Insert Dictation"
 APP_SLUG = "GroqInsertDictation"
 GITHUB_REPO = "brvale97/groq-windows"
@@ -91,6 +91,7 @@ class Config:
     shortcut: str = "insert"
     voice_shortcut: str = "alt+x"
     voice_text_shortcut: str = "alt+shift+x"
+    auto_transcribe_voice: bool = False
     # Microphones in order of preference: "wasapi:<name>", or "" for
     # Windows default (whatever Windows uses). Never empty.
     input_devices: tuple[str, ...] = ("",)
@@ -214,6 +215,7 @@ def load_config() -> Config:
         shortcut=str(data.get("shortcut") or env.get("DICTATION_SHORTCUT") or "insert"),
         voice_shortcut=str(data.get("voice_shortcut", "alt+x") or ""),
         voice_text_shortcut=str(data.get("voice_text_shortcut", "alt+shift+x") or ""),
+        auto_transcribe_voice=data.get("auto_transcribe_voice") is True,
         input_devices=stored_input_devices(data, env),
         sample_rate=positive_int(data.get("sample_rate") or env.get("DICTATION_SAMPLE_RATE"), 16_000),
         channels=positive_int(data.get("channels") or env.get("DICTATION_CHANNELS"), 1),
@@ -247,6 +249,8 @@ def save_config(config: Config, *, allow_keyring_mutation: bool | None = None) -
     data = {}
     for key, value in asdict(config).items():
         # Keep settings written by earlier versions byte-identical on startup.
+        if key == "auto_transcribe_voice" and not value:
+            continue
         if (key == "voice_shortcut" and value == "alt+x") or (
                 key == "voice_text_shortcut" and value == "alt+shift+x"):
             continue

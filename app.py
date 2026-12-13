@@ -899,6 +899,10 @@ class TrayApp:
             shortcut = self.config.voice_text_shortcut if not self.hotkey_error else ""
             hint = f"Groq · {shortcut.title()}" if shortcut else "Convert to text with Groq"
             self.bubble.show_notice("Voice note copied", hint, glyph="copy", transcribe=True, visible_ms=8000)
+        elif state == "voice_transcribing":
+            self.bubble.show_notice("Voice note pasted", "Transcribing with Groq…", glyph="copy")
+        elif state == "voice_clipboard_changed":
+            self.bubble.show_notice("Clipboard changed", "Kept your newer copy. Use the tray to retry.")
         elif state == "voice_text_ready":
             self.bubble.show_notice("Text copied", "Press Ctrl+V to paste.", glyph="copy")
         elif state == "voice_missing":

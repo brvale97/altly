@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pyperclip
 
-from voice_clipboard import copy_file, still_copied
+from voice_clipboard import clipboard_sequence, copy_file, still_copied
 from windows_paste import WindowsKeyboard, paste_clipboard
 
 # Use Windows' built-in UI Automation client. Read the editor identity, never
@@ -186,6 +186,7 @@ class VoiceNote:
         self.editor: Editor | None = None
         self.as_file = False
         self.clipboard_replaced = False
+        self.paste_sequence = 0
         self.cancelled = False
         self.interrupted = False
         if os.name == "nt":
@@ -226,6 +227,8 @@ class VoiceNote:
         text = reference(path)
         if not self.as_file:
             pyperclip.copy(text)
+        # Save the token before Ctrl+V, never after switching to a worker.
+        self.paste_sequence = sequence if self.as_file else (clipboard_sequence() if os.name == "nt" else 0)
         if not editor or self.interrupted:
             return False
         keyboard = WindowsKeyboard()

@@ -50,6 +50,7 @@ from speech_detection import (
 )
 from text_cleanup import CleanupError, clean_transcript, compose_cleanup_prompt
 from windows_paste import paste_clipboard
+from voice_clipboard import replace_if_unchanged
 from voice_note import VoiceNote, VoiceWriter
 
 try:
@@ -59,6 +60,8 @@ except ImportError:  # pragma: no cover - Windows-only nicety
 
 
 RECENT_VOICE_SECONDS = 120
+# Give Electron time to consume the file drop even on very fast responses.
+VOICE_PASTE_GRACE_SECONDS = 1.0
 MIN_TRANSCRIPTION_SECONDS = 1.0
 MIN_TRANSCRIPTION_BYTES = 32_000
 POST_STOP_RECORDING_SECONDS = 0.15
@@ -452,6 +455,7 @@ class DictationEngine:
         self.last_voice_path: Path | None = None
         self.last_voice_time = 0.0
         self.last_voice_stat = None
+        self._auto_path: Path | None = None
         self._closed = threading.Event()
         self.audio_queue: queue.SimpleQueue = queue.SimpleQueue()
         self.audio_warning: str | None = None
@@ -476,6 +480,8 @@ class DictationEngine:
 
     def update_config(self, config: Config) -> None:
         with self.lock:
+            if not config.auto_transcribe_voice:
+                self._auto_path = None
             self.config = config
             self.client = make_client(config.api_key)
 
@@ -516,6 +522,9 @@ class DictationEngine:
                 if self.state != "idle" and not (recording and recent_only):
                     return
                 if not recording:
+                    if self._auto_path is not None:
+                        self.emit_state("voice_transcribing")
+                        return
                     if not self.last_voice_path:
                         self.emit_state("voice_missing")
                         return
@@ -545,12 +554,32 @@ class DictationEngine:
                 self.emit_state(result)
                 play_sound("success.wav" if result in ("voice_text_ready", "idle") else "error.wav")
 
-    def _voice_text_result(self, path: Path, dictation_note: VoiceNote | None) -> str:
+    def _auto_transcribe(self, path: Path, sequence: int) -> None:
+        """Never hold the microphone lock during the request or send a second paste."""
+        ready_at = time.monotonic() + VOICE_PASTE_GRACE_SECONDS
+        result = "voice_text_failed"
+        try:
+            result = self._voice_text_result(path, None, auto=(sequence, ready_at))
+        except NoSpeechDetected:
+            result = "voice_silent"
+        except Exception as exc:
+            logging.warning("Automatic voice transcription failed (%s)", type(exc).__name__)
+        finally:
+            with self.lock:
+                if self._auto_path == path:
+                    self._auto_path = None
+                    if self.state == "idle" and not self._closed.is_set():
+                        self.emit_state(result)
+
+    def _voice_text_result(self, path: Path, dictation_note: VoiceNote | None,
+                           *, auto: tuple[int, float] | None = None) -> str:
         # Only the WAV just saved by this process, unchanged and in its own folder.
         if (path.parent != config_store.APP_DIR / "voice-notes" or path.is_symlink()
                 or not path.is_file() or self._voice_stat(path) != self.last_voice_stat):
             return "voice_missing"
         with self.lock:
+            if auto and self._auto_path != path:
+                return "idle"
             config, client = self.config, self.client
         if client is None:
             return "voice_key_missing"
@@ -558,18 +587,29 @@ class DictationEngine:
         uploads = (path,) if isinstance(client, QaClient) else voice_uploads(path)
         parts = []
         for upload in uploads:
-            if self._closed.is_set():
+            if self._closed.is_set() or (auto and self._auto_path != path):
                 return "voice_text_failed"
             part = self.transcribe(session, path, upload).strip()
             if not part or set(part) == {"*"}:
                 return "voice_text_failed"
             parts.append(part)
+        if auto and self._auto_path != path:
+            return "idle"
         if not parts:
             raise NoSpeechDetected()
         text, _, _ = self._format_transcript(session, " ".join(parts))
         if not text.strip() or self._closed.is_set():
             return "voice_text_failed"
         copied = clipboard_text(append_trailing_space(text))
+        if auto:
+            sequence, ready_at = auto
+            self._closed.wait(max(0, ready_at - time.monotonic()))
+            with self.lock:
+                if self._closed.is_set() or self.state != "idle" or self._auto_path != path:
+                    return "idle"
+                if not replace_if_unchanged(sequence, copied):
+                    return "voice_clipboard_changed"
+            return "voice_text_ready"
         pyperclip.copy(copied)
         if dictation_note is not None and config.paste_after_transcription:
             try:
@@ -656,6 +696,7 @@ class DictationEngine:
                 play_sound("error.wav")
                 return
             self.state = "recording"
+            self._auto_path = None
             self.active_session = session
             self.audio_queue = queue.SimpleQueue()
             self.audio_warning = None
@@ -968,6 +1009,7 @@ class DictationEngine:
 
     def _finish_voice(self, note: VoiceNote, *, for_text: bool) -> None:
         state = "voice_failed"
+        auto_path = None
         try:
             path = note.writer.close(discard=note.cancelled)
             if path is None:
@@ -984,6 +1026,9 @@ class DictationEngine:
                 state = "voice_interrupted"
             elif note.clipboard_replaced:
                 state = "voice_saved"
+            elif pasted and note.paste_sequence and self.config.auto_transcribe_voice:
+                state = "voice_transcribing"
+                auto_path = path
             else:
                 state = "idle" if pasted else "voice_copied"
             play_sound("success.wav")
@@ -994,7 +1039,11 @@ class DictationEngine:
             if not for_text or self.last_voice_path is None:
                 with self.lock:
                     self.state = "idle"
+                    self._auto_path = auto_path
                 self.emit_state(state)
+                if auto_path is not None:
+                    threading.Thread(target=self._auto_transcribe, args=(auto_path, note.paste_sequence),
+                                     name="voice-after-paste", daemon=True).start()
 
     def audio_callback(self, indata, frames, time_info, status) -> None:
         if status:

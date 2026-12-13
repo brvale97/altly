@@ -27,6 +27,15 @@ class ConfigStoreTests(unittest.TestCase):
             self.addCleanup(manager.stop)
         return settings_path
 
+    def test_automatic_voice_transcription_requires_an_explicit_boolean(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = self.patched(directory, try_read_api_key_from_keyring=lambda: (True, ""))
+            for value in (None, "true", "false", 1, False):
+                path.write_text(json.dumps({"auto_transcribe_voice": value}))
+                self.assertFalse(config_store.load_config().auto_transcribe_voice)
+            config_store.save_config(config_store.Config(auto_transcribe_voice=True))
+            self.assertTrue(config_store.load_config().auto_transcribe_voice)
+
     def test_voice_shortcuts_can_be_disabled(self):
         with tempfile.TemporaryDirectory() as directory:
             self.patched(directory, try_read_api_key_from_keyring=lambda: (True, ""))

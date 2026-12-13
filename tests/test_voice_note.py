@@ -140,6 +140,91 @@ class VoiceNoteTests(unittest.TestCase):
         self.engine._open_input.assert_called_once()
         self.engine.stop_recording()
 
+    def _auto_setup(self):
+        self.engine.client = engine.QaClient(["Hele opname"])
+        self.engine.config.auto_transcribe_voice = True
+        self.start()
+        note = self.engine.active_session.voice
+        note.paste_sequence = 87
+        note.deliver = mock.Mock(return_value=True)
+        return note
+
+    def _wait_auto(self):
+        deadline = time.monotonic() + 3
+        while self.engine._auto_path is not None:
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(.01)
+
+    def test_auto_transcribes_after_paste_only_and_never_pastes_again(self):
+        note = self._auto_setup()
+        with mock.patch.object(engine, "VOICE_PASTE_GRACE_SECONDS", .05), \
+                mock.patch.object(engine, "replace_if_unchanged", return_value=True) as replace, \
+                mock.patch.object(engine, "paste_clipboard") as paste:
+            self.engine.stop_recording()
+            self.assertEqual(self.engine.state, "idle")
+            self._wait_auto()
+            note.deliver.assert_called_once_with(self.engine.last_voice_path)
+            self.assertEqual(self.engine.client.audio.transcriptions.calls, 1)
+            replace.assert_called_once_with(87, "Hele opname ")
+            self.copy.assert_not_called()
+            paste.assert_not_called()
+            self.assertEqual(self.states[-2:], ["voice_transcribing", "voice_text_ready"])
+            self.assertTrue(self.engine.last_voice_path.is_file())
+
+    def test_auto_skips_manual_paste_interruption_and_opt_out(self):
+        for case in ("manual", "interrupt", "off", "no_token", "clipboard_changed"):
+            self.states.clear()
+            note = self._auto_setup()
+            note.deliver.return_value = case != "manual"
+            note.interrupted = case == "interrupt"
+            note.clipboard_replaced = case == "clipboard_changed"
+            self.engine.config.auto_transcribe_voice = case != "off"
+            if case == "no_token":
+                note.paste_sequence = 0
+            self.engine.stop_recording()
+            self.assertIsNone(self.engine._auto_path)
+            self.assertEqual(self.engine.client.audio.transcriptions.calls, 0)
+
+    def test_auto_preserves_newer_clipboard_and_reports_failure(self):
+        for case in ("changed", "failed"):
+            self.states.clear()
+            self._auto_setup()
+            with mock.patch.object(engine, "VOICE_PASTE_GRACE_SECONDS", 0), \
+                    mock.patch.object(engine, "replace_if_unchanged", return_value=False) as replace, \
+                    mock.patch.object(self.engine, "transcribe", return_value="Text",
+                                      side_effect=TimeoutError if case == "failed" else None):
+                self.engine.stop_recording()
+                self._wait_auto()
+                self.assertEqual(replace.call_count, int(case == "changed"))
+                self.assertEqual(self.states[-1], "voice_clipboard_changed" if case == "changed" else "voice_text_failed")
+                self.copy.assert_not_called()
+                self.assertTrue(self.engine.last_voice_path.is_file())
+
+    def test_auto_does_not_block_next_recording_or_replace_its_clipboard(self):
+        self._auto_setup()
+        busy, resume, done = threading.Event(), threading.Event(), threading.Event()
+        def delayed(*args):
+            busy.set()
+            resume.wait(3)
+            return "Stale"
+        original = self.engine._auto_transcribe
+        def worker(*args):
+            original(*args)
+            done.set()
+        with mock.patch.object(self.engine, "_auto_transcribe", side_effect=worker), \
+                mock.patch.object(self.engine, "transcribe", side_effect=delayed) as transcribe, \
+                mock.patch.object(engine, "replace_if_unchanged") as replace:
+            self.engine.stop_recording()
+            self.assertTrue(busy.wait(3))
+            self.engine.transcribe_voice()
+            transcribe.assert_called_once()
+            self.engine.toggle_recording(True)
+            resume.set()
+            self.assertTrue(done.wait(3))
+            replace.assert_not_called()
+            self.assertEqual(self.states[-1], "voice_recording")
+            self.engine.cancel_voice()
+
     def test_discard(self):
         self.start()
         self.engine.cancel_voice()

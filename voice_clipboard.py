@@ -1,4 +1,4 @@
-"""Publish one Windows file drop. Do not mix it with text on the clipboard."""
+"""Publish a file or text. Check clipboard ownership while holding the Windows lock."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from ctypes import wintypes as w
 from pathlib import Path
 
 CF_HDROP = 15
+CF_UNICODETEXT = 13
 GMEM_MOVEABLE = 2
 GMEM_ZEROINIT = 0x40
 
@@ -21,6 +22,22 @@ def drop_files(path: Path) -> bytes:
 
 def copy_file(path: Path) -> int:
     """Return the clipboard sequence number while we still own the write lock."""
+    return _publish(CF_HDROP, drop_files(path))
+
+
+def replace_if_unchanged(sequence: int, text: str) -> bool:
+    if not sequence:
+        return False
+    return bool(_publish(CF_UNICODETEXT, (text + "\0").encode("utf-16-le"), sequence))
+
+
+def clipboard_sequence() -> int:
+    user = ctypes.WinDLL("user32")
+    user.GetClipboardSequenceNumber.restype = w.DWORD
+    return user.GetClipboardSequenceNumber()
+
+
+def _publish(format_id: int, data: bytes, expected: int | None = None) -> int:
     user = ctypes.WinDLL("user32", use_last_error=True)
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     user.CreateWindowExW.argtypes = [w.DWORD, w.LPCWSTR, w.LPCWSTR, w.DWORD, ctypes.c_int,
@@ -42,7 +59,6 @@ def copy_file(path: Path) -> int:
     kernel.GlobalLock.restype = w.LPVOID
     kernel.GlobalUnlock.argtypes = [w.HGLOBAL]
 
-    data = drop_files(path)
     owner = user.CreateWindowExW(0, "STATIC", None, 0, 0, 0, 0, 0, None, None, None, None)
     if not owner:
         raise ctypes.WinError(ctypes.get_last_error())
@@ -64,6 +80,8 @@ def copy_file(path: Path) -> int:
                 raise ctypes.WinError(ctypes.get_last_error())
             time.sleep(.01)
         try:
+            if expected is not None and user.GetClipboardSequenceNumber() != expected:
+                return 0
             if not user.EmptyClipboard():
                 raise ctypes.WinError(ctypes.get_last_error())
             # Opt out of Windows clipboard history and cloud sync. Both take
@@ -76,7 +94,7 @@ def copy_file(path: Path) -> int:
                     if flag:
                         kernel.GlobalFree(flag)
                     raise ctypes.WinError(error)
-            if not user.SetClipboardData(CF_HDROP, handle):
+            if not user.SetClipboardData(format_id, handle):
                 raise ctypes.WinError(ctypes.get_last_error())
             handle = None  # Ownership transferred to Windows.
             return user.GetClipboardSequenceNumber()

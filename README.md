@@ -409,7 +409,7 @@ the shortcut. The tray menu can also start a voice note.
 The app saves a mono 16 kHz PCM WAV in the app data folder under
 `voice-notes`. Use **Open voice notes** in the tray to manage these files.
 They stay on this PC until you remove them. They are separate from transcription
-history. Normal Alt+X recording and delivery use no Groq key, transcription,
+history. By default, Alt+X recording and delivery use no Groq key, transcription,
 silence removal or AI cleanup.
 
 On Windows the clipboard receives a single file, like Copy in Explorer.
@@ -429,6 +429,19 @@ its message label, visible WAVs, clipboard and absence of a selection. Check
 the conversation, model and attachment before sending. If focus changes, use
 Ctrl+V in the intended editor. Windows desktop lock, an unavailable microphone
 or a one-hour safety stop can end a voice note early. Check interrupted audio.
+
+### Copy text automatically after pasting audio
+
+In **Settings → Dictate**, enable **Copy transcript after pasting a voice note
+in T3**. After sending the paste shortcut for the WAV or its path, the app
+automatically sends the recording to Groq, even if you never send the draft.
+The recording stays in the draft. The transcript goes to the clipboard only.
+Wait for **Text copied** and use Ctrl+V wherever you want the text.
+
+The microphone remains available while Groq works. Starting a new recording
+or copying something else takes priority over a pending transcript. If the
+app leaves the voice note for manual paste, automatic transcription stays
+off for that note. Use **Transcribe** if you still want the text.
 
 ### Turn a voice note into text
 
@@ -450,7 +463,7 @@ keeps the original WAV. Remove any existing attachment or path from the draft
 yourself if you only want text. A failed conversion leaves the WAV available
 for another try from the tray.
 
-Only an explicit conversion requests transcription. It uses the dictation
+Manual and automatic conversion both use the dictation
 model, vocabulary and optional AI cleanup from your regular settings.
 If you used the separate Voice test preview, quit it before starting this
 version so the installed app can register both shortcuts.

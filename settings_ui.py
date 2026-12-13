@@ -766,6 +766,15 @@ class SettingsWindow(QWidget):
         shortcut_card.body.addWidget(label(
             "During a voice note or within two minutes of stopping, send it to Groq for dictation. "
             "The text is copied. Press Ctrl+V to paste it.", "hint", wrap=True))
+        self.voice_auto_switch = ToggleSwitch(
+            "Copy transcript after pasting a voice note in T3", config.auto_transcribe_voice,
+        )
+        self.voice_auto_switch.toggled.connect(lambda _checked: self.mark_dirty())
+        shortcut_card.body.addWidget(self.voice_auto_switch)
+        shortcut_card.body.addWidget(label(
+            "Automatically sends the recording to Groq after pasting the WAV or path, even before "
+            "you send your message. Anything you copy in the meantime stays on the clipboard.",
+            "hint", wrap=True))
         page.addWidget(shortcut_card)
 
         mic_card = Card(
@@ -1771,6 +1780,7 @@ class SettingsWindow(QWidget):
             shortcut=normalized_shortcut,
             voice_shortcut=voice,
             voice_text_shortcut=voice_text,
+            auto_transcribe_voice=self.voice_auto_switch.isChecked(),
             input_devices=tuple(self.device_priority),
             paste_after_transcription=self.paste_switch.isChecked(),
             remove_final_period=self.remove_period_switch.isChecked(),
