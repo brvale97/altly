@@ -453,6 +453,7 @@ class DictationEngine:
         self.refresh_inputs = refresh_inputs or (lambda: None)
         self.client = make_client(config.api_key)
         self.last_voice_path: Path | None = None
+        self.last_voice_whatsapp = False
         self.last_voice_time = 0.0
         self.last_voice_stat = None
         self._auto_path: Path | None = None
@@ -670,6 +671,7 @@ class DictationEngine:
             if voice:
                 # A cancelled or failed attempt must never upload an older note.
                 self.last_voice_path = None
+                self.last_voice_whatsapp = False
                 session = RecordingSession(
                     input_device=None, sample_rate=16_000, channels=1, model="", language="", prompt="",
                     word_replacements=(), paste_after_transcription=False, remove_final_period=False,
@@ -1025,6 +1027,7 @@ class DictationEngine:
                 logging.info("Voice delivery: explicit text conversion, no WAV paste")
                 return  # The caller owns the processing state until the text is ready.
             pasted = note.deliver(path)
+            self.last_voice_whatsapp = note.whatsapp
             if note.interrupted:
                 state = "voice_interrupted"
             elif note.clipboard_replaced:

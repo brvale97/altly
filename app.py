@@ -59,6 +59,7 @@ from history import HistoryEntry, RecordingEntry, RecordingHistory, Transcriptio
 from hotkeys import HotkeyError, HotkeyListener  # noqa: E402
 from microphone_test import MicrophoneTest, MicrophoneTestStatus  # noqa: E402
 from voice_note import SavedVoice, recent_voices  # noqa: E402
+from voice_clipboard import clipboard_sequence  # noqa: E402
 from settings_ui import MICROPHONE_TEST_KEY, SettingsWindow  # noqa: E402
 from ui_theme import app_icon, apply_theme, current_theme, draw_glyph  # noqa: E402
 from windows_services import (  # noqa: E402
@@ -253,12 +254,13 @@ class StatusBubble(QWidget):
         self.pill_size = QSize(width, height)
         self.fit_window()
 
-    def offer_transcription(self, enabled: bool, recovery: SavedVoice | None = None) -> None:
+    def offer_transcription(self, enabled: bool, recovery: SavedVoice | None = None, *, mp3: bool = False) -> None:
         button = self.transcribe_button
         self.recovery = recovery
+        self.recovery_mp3 = mp3
         enabled = enabled or recovery is not None
         if enabled:
-            button.setText("Copy WAV" if recovery else "Transcribe")
+            button.setText(("Copy MP3" if mp3 else "Copy WAV") if recovery else "Transcribe")
             button.setAccessibleName("Copy saved voice note" if recovery else "Transcribe voice note with Groq")
             button.setToolTip("Copy the recording for manual paste" if recovery else
                               "Send this voice note to Groq and copy the text")
@@ -395,11 +397,11 @@ class StatusBubble(QWidget):
     def show_notice(
         self, message: str, detail: str = "", *, glyph: str = "warning",
         visible_ms: int = NOTICE_VISIBLE_MS, opens_microphone_settings: bool = False,
-        transcribe: bool = False, recovery: SavedVoice | None = None,
+        transcribe: bool = False, recovery: SavedVoice | None = None, mp3: bool = False,
     ) -> None:
         self.stop_animations()
         self.state = "notice"
-        self.offer_transcription(transcribe, recovery)
+        self.offer_transcription(transcribe, recovery, mp3=mp3)
         self.message = message
         self.notice_detail = detail
         self.notice_glyph = glyph
@@ -966,12 +968,36 @@ class TrayApp:
             menu = self.restore_menu.addMenu(note.label())
             menu.addAction("Copy WAV", lambda checked=False, item=note: self.restore_voice(item))
             menu.addAction("Copy path for T3", lambda checked=False, item=note: self.restore_voice(item, as_path=True))
+            menu.addAction("Copy MP3 for WhatsApp", lambda checked=False, item=note: self.restore_mp3(item))
 
     def on_voice_action(self) -> None:
         if self.bubble.recovery is not None:
-            self.restore_voice(self.bubble.recovery)
+            if self.bubble.recovery_mp3:
+                self.restore_mp3(self.bubble.recovery)
+            else:
+                self.restore_voice(self.bubble.recovery)
         else:
             self.engine.on_voice_text()
+
+    def restore_mp3(self, note: SavedVoice) -> None:
+        if self.engine.state != "idle":
+            return
+        sequence = clipboard_sequence()
+        self.bubble.show_notice("Preparing MP3", "Your original WAV stays saved.", glyph="copy")
+
+        def run():
+            try:
+                note.copy(config_store.APP_DIR / "voice-notes", mp3_sequence=sequence)
+            except InterruptedError:
+                message = ("Clipboard changed", "Kept your newer copy. Retry from the tray.")
+            except Exception:
+                message = ("MP3 unavailable", "Check the recording in Restore voice note.")
+            else:
+                message = ("MP3 copied", "Check the draft first. Paste once with Ctrl+V.")
+            self.bridge.run_on_main(lambda: self.bubble.show_notice(*message, glyph="copy")
+                                    if self.engine.state == "idle" else None)
+
+        threading.Thread(target=run, name="restore-mp3", daemon=True).start()
 
     def restore_voice(self, note: SavedVoice, *, as_path: bool = False) -> None:
         if self.engine.state != "idle":
@@ -1000,8 +1026,10 @@ class TrayApp:
             self.bubble.show_notice("Check your draft", "Audio saved. Transcribing with Groq…")
         elif state in ("voice_text_only", "voice_check_draft"):
             title = "Text copied · Check T3" if state == "voice_check_draft" else "Text copied · Audio not pasted"
-            self.bubble.show_notice(title, "If missing, copy the WAV and press Ctrl+V.",
-                                    recovery=self.recovery_note(), visible_ms=10000)
+            mp3 = getattr(self.engine, "last_voice_whatsapp", False) is True
+            kind = "MP3" if mp3 else "WAV"
+            self.bubble.show_notice(title, f"If missing, copy the {kind} and press Ctrl+V.",
+                                    recovery=self.recovery_note(), mp3=mp3, visible_ms=10000)
         elif state == "voice_unconfirmed":
             self.bubble.show_notice("Check T3 for the WAV", "If missing, copy and paste once with Ctrl+V.",
                                     recovery=self.recovery_note(), visible_ms=10000)
@@ -1026,7 +1054,8 @@ class TrayApp:
             self.bubble.show_notice("Recording interrupted", "Check the saved audio in Open voice notes.")
         elif state == "voice_saved":
             self.bubble.show_notice("Voice note saved", "Check your draft before pasting.",
-                                    recovery=self.recovery_note(), visible_ms=8000)
+                                    recovery=self.recovery_note(), mp3=getattr(self.engine, "last_voice_whatsapp", False) is True,
+                                    visible_ms=8000)
         elif state == "voice_failed":
             self.bubble.show_notice("Could not save voice note", "Check the microphone and available disk space.")
         elif state == "voice_cancelled":

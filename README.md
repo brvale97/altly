@@ -455,7 +455,7 @@ Use **Open voice notes** for older files. Recovery only copies to the clipboard.
 
 ### Paste a voice note in another chat
 
-With **Paste WAV files in other chats** enabled, focus the
+With **Paste audio files in other chats** enabled, focus the
 message box before pressing Alt+X. Stay in the same conversation and press
 Alt+X again to stop. The app attempts one file paste. It never presses Send.
 Check the recipient and attachment yourself. Some clients start uploading
@@ -467,8 +467,14 @@ Messenger, Facebook chat, WhatsApp Web, Telegram Web, Discord, Slack, Teams
 and Google Chat. Recognition depends on what the app exposes to Windows
 accessibility tools. If the editor cannot be identified, use **Restore voice note**.
 Local path fallback and T3's 50 MiB budget apply only to T3 automatic paste.
-Other chats receive a WAV file attachment, subject to their own format and
-size limits. A WAV attachment can look different from a native voice message.
+WhatsApp Desktop and recognized WhatsApp Web editors receive an MP3 attachment.
+The app encodes it locally next to the original WAV. The WAV remains the source
+for transcription. Delete both files when clearing a recording manually.
+If the attachment is missing, choose **Restore voice note**, the recording time,
+then **Copy MP3 for WhatsApp**. Check the recipient and press Ctrl+V once.
+Copying audio replaces the clipboard text. Other chats receive a WAV attachment.
+Each client applies its own format and size limits. A file attachment can look
+different from a native voice message.
 
 ### Copy text automatically after recording
 

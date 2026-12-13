@@ -34,7 +34,7 @@ function Read-Chat($root, $e, $mode) {
     if ($e.GetCurrentPropertyValue([Windows.Automation.ValuePattern]::IsReadOnlyProperty) -eq $true) { return '-' }
     $message = $label -match '(?i)(^|\s)(message|bericht|mensaje|nachricht|mensagem|messaggio|aa)(\s|$|[.:,])'
     $composer = $current.ClassName -match '(^| )(ql-editor|ProseMirror|QTextEdit|compose-input|input-message-input|slateTextArea_\w+)( |$)'
-    if (!($message -or $composer)) { return '-' }
+    $wa = $mode -eq 'whatsapp'
     $id = ($e.GetRuntimeId() -join '.') + '|' + $label + '|' + $root.Current.Name
     if ($mode -eq 'web') {
         # A browser edit alone could be a search box, form or address bar.
@@ -51,20 +51,41 @@ function Read-Chat($root, $e, $mode) {
         }
         if (!$url -or $url -notmatch '^https://((www\.)?messenger\.com/|((www|web|m)\.)?facebook\.com/|web\.whatsapp\.com/|web\.telegram\.org/|((canary|ptb)\.)?discord\.com/channels/|app\.slack\.com/|teams\.(live|microsoft)\.com/|chat\.google\.com/)') { return '-' }
         if ($url -match '^https://([^/]+\.)?facebook\.com/' -and !$message) { return '-' }
+        $wa = $url -match '^https://web\.whatsapp\.com/'
         $id += '|' + $url
     }
+    if ($wa) {
+        # WebView2 can expose the placeholder only as HelpText, with a
+        # conversation-specific accessible name. Keep that name in the hash.
+        if ($current.HelpText -match '^(Typ een bericht|Type a message)[. ]*$' -and
+            $label -match '^(Typ|Type|Write|Schrijf)') { $message = $true }
+    }
+    if (!($message -or $composer)) { return '-' }
     $pattern = $e.GetCurrentPattern([Windows.Automation.TextPattern]::Pattern)
     foreach ($range in $pattern.GetSelection()) {
         if ($range.CompareEndpoints('Start',$range,'End') -ne 0) { return '-' }
     }
     # Keep window titles and document URLs inside the UI Automation helper.
     $hash = [Security.Cryptography.SHA256]::Create()
-    try { return [Convert]::ToBase64String($hash.ComputeHash([Text.Encoding]::UTF8.GetBytes($id))) + '|' }
+    $suffix = if ($wa) { '|@whatsapp' } else { '|' }
+    try { return [Convert]::ToBase64String($hash.ComputeHash([Text.Encoding]::UTF8.GetBytes($id))) + $suffix }
     finally { $hash.Dispose() }
 }
 function Read-Editor([long]$handle, $mode) {
     $root = [Windows.Automation.AutomationElement]::FromHandle([IntPtr]$handle)
+    if ($mode -eq 'whatsapp' -and $root.Current.ClassName -eq 'WinUIDesktopWin32WindowClass') {
+        # The WinUI root stops at the WebView2 boundary. Reopen its input
+        # site by HWND, scoped to this window, to reach the actual edits.
+        $filter = New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::ClassNameProperty,'InputSiteWindowClass')
+        $site = $root.FindFirst([Windows.Automation.TreeScope]::Descendants, $filter)
+        if (!$site -or !$site.Current.NativeWindowHandle) { return '-' }
+        $root = [Windows.Automation.AutomationElement]::FromHandle([IntPtr]$site.Current.NativeWindowHandle)
+    }
     $cond = New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::ControlTypeProperty,[Windows.Automation.ControlType]::Edit)
+    if ($mode -eq 'whatsapp') {
+        $focused = New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::HasKeyboardFocusProperty,$true)
+        $cond = New-Object Windows.Automation.AndCondition($cond,$focused)
+    }
     for ($n = 0; $n -lt 6; $n++) {
         foreach ($e in $root.FindAll([Windows.Automation.TreeScope]::Descendants, $cond)) {
             if ($mode -ne 't3' -and $e.Current.HasKeyboardFocus) { return Read-Chat $root $e $mode }
@@ -127,7 +148,7 @@ _worker = None
 
 MAX_AUDIO_BYTES = 50 * 1024 * 1024
 CHAT_APPS = {
-    "signal.exe", "signal beta.exe", "whatsapp.exe", "whatsapp.root.exe", "messenger.exe",
+    "signal.exe", "signal beta.exe", "messenger.exe",
     "telegram.exe", "discord.exe", "discordcanary.exe", "discordptb.exe", "slack.exe",
     "ms-teams.exe", "teams.exe", "element.exe", "signal-desktop.exe",
 }
@@ -141,6 +162,8 @@ def target_mode(app: str, chats: bool) -> str:
     app = app.casefold()
     if app in {"t3 code (beta).exe", "t3 code.exe"}:
         return "t3"
+    if chats and app in {"whatsapp.exe", "whatsapp.root.exe"}:
+        return "whatsapp"
     if chats and app in CHAT_APPS:
         return "chat"
     if chats and app in BROWSERS:
@@ -152,6 +175,7 @@ def target_mode(app: str, chats: bool) -> str:
 class Editor:
     identity: bytes
     wavs: tuple[str, ...] = ()
+    whatsapp: bool = False
 
 
 def parse_editor(reply: bytes) -> Editor | None:
@@ -160,6 +184,8 @@ def parse_editor(reply: bytes) -> Editor | None:
         return None
     try:
         identity = base64.b64decode(encoded, validate=True)
+        if files == b"@whatsapp":
+            return Editor(hashlib.sha256(identity).digest(), whatsapp=True)
         names = tuple(files.decode("ascii").split(",")) if files else ()
     except ValueError:
         return None
@@ -178,6 +204,33 @@ def fits_audio_budget(path: Path, editor: Editor | None) -> bool:
         except OSError:
             return False
     return total <= MAX_AUDIO_BYTES
+
+
+def whatsapp_mp3(path: Path) -> Path:
+    """Encode the closed VoiceWriter WAV in bounded chunks, keeping the original."""
+    import lameenc
+
+    target = path.with_suffix(".mp3")
+    temporary = path.with_name(uuid.uuid4().hex + ".mp3.tmp")
+    try:
+        with wave.open(str(path), "rb") as wav, temporary.open("xb") as output:
+            if wav.getparams()[:3] != (1, 2, 16000) or not wav.getnframes():
+                raise ValueError("Unexpected voice note format")
+            encoder = lameenc.Encoder()
+            encoder.set_channels(1)
+            encoder.set_in_sample_rate(16000)
+            # Keep even a full hour below 16 MB. Prefer 64 kbps for short notes.
+            encoder.set_bit_rate(64 if wav.getnframes() <= 16000 * 1900 else 32)
+            encoder.set_quality(2)
+            while frames := wav.readframes(65536):
+                output.write(encoder.encode(frames))
+            if wav.tell() != wav.getnframes():
+                raise ValueError("Incomplete recording")
+            output.write(encoder.flush())
+        os.replace(temporary, target)
+        return target
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def reference(path: Path) -> str:
@@ -211,11 +264,14 @@ class SavedVoice:
         seconds = max(1, round((self.size - 44) / 32000))
         return f"{stamp}  ·  {seconds // 60}:{seconds % 60:02d}"
 
-    def copy(self, directory: Path, *, as_path: bool = False) -> None:
+    def copy(self, directory: Path, *, as_path: bool = False, mp3_sequence: int | None = None) -> None:
         if self.path.parent != directory or self.read(self.path) != self:
             raise FileNotFoundError("Saved recording changed")
         if as_path:
             pyperclip.copy(reference(self.path))
+        elif mp3_sequence is not None:
+            if not copy_file(whatsapp_mp3(self.path), expected=mp3_sequence):
+                raise InterruptedError("Clipboard changed")
         else:
             copy_file(self.path)
 
@@ -324,6 +380,10 @@ class VoiceNote:
     def _identify(self) -> None:
         self.editor = editor_identity(self.window, self.mode)
 
+    @property
+    def whatsapp(self) -> bool:
+        return self.mode == "whatsapp" or bool(self.mode == "web" and self.editor and self.editor.whatsapp)
+
     def paste_transcript(self, text: str) -> bool:
         """Only the live dictation shortcut may paste, in the original window."""
         if not self.start_window or self.interrupted:
@@ -343,11 +403,28 @@ class VoiceNote:
         editor = self.editor
         self.unconfirmed = False
         sequence = None
-        chat = self.mode in {"chat", "web"}
+        chat = self.mode in {"chat", "web", "whatsapp"}
+        before = 0
         if not self.interrupted and (chat or fits_audio_budget(path, editor)):
             try:
-                sequence = copy_file(path)
+                if self.whatsapp:
+                    before = clipboard_sequence()
+                    try:
+                        attachment = whatsapp_mp3(path)
+                    except Exception as exc:
+                        logging.warning("Voice delivery: MP3 conversion failed (%s)", type(exc).__name__)
+                        self.paste_sequence = before
+                        return False
+                    sequence = copy_file(attachment, expected=before)
+                    if not sequence:
+                        self.clipboard_replaced = True
+                        return False
+                else:
+                    sequence = copy_file(path)
             except OSError:
+                if self.whatsapp:
+                    self.paste_sequence = before
+                    return False
                 if chat:
                     self.clipboard_replaced = True
                     return False

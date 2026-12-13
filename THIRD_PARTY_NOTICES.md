@@ -22,6 +22,10 @@ https://download.qt.io/official_releases/QtForPython/.
 
 ## Other components
 
+The replaceable lameenc extension encodes WhatsApp attachments locally.
+Its license is bundled under licenses/lameenc-1.9.0. Sources for the binding
+and LAME are at https://github.com/chrisstaite/lameenc and https://lame.sourceforge.io/.
+
 Python (PSF License), NumPy, Pillow, sounddevice/PortAudio, groq, keyring,
 pyautogui, pyperclip and truststore are bundled under their own licenses;
 see the `licenses` folder.

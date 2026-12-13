@@ -381,7 +381,10 @@ class VoiceNoteTests(unittest.TestCase):
                 self.assertFalse(voice_note.fits_audio_budget(current, voice_note.Editor(b"id", (invalid,))))
 
     def test_chat_paste_is_opt_in_and_limited_to_chat_apps_and_browsers(self):
-        for app in ("Signal.exe", "WhatsApp.Root.exe", "WHATSAPP.EXE", "Messenger.exe",
+        for app in ("WhatsApp.Root.exe", "WHATSAPP.EXE"):
+            self.assertEqual(voice_note.target_mode(app, True), "whatsapp")
+            self.assertEqual(voice_note.target_mode(app, False), "")
+        for app in ("Signal.exe", "Messenger.exe",
                     "Discord.exe", "ms-teams.exe", "Telegram.exe", "Slack.exe"):
             self.assertEqual(voice_note.target_mode(app, True), "chat")
             self.assertEqual(voice_note.target_mode(app, False), "")
@@ -391,6 +394,68 @@ class VoiceNoteTests(unittest.TestCase):
         for app in ("explorer.exe", "cmd.exe", "notepad.exe", "other-signal.exe", ""):
             self.assertEqual(voice_note.target_mode(app, True), "")
         self.assertEqual(voice_note.target_mode("T3 Code (Beta).exe", False), "t3")
+
+    def test_whatsapp_pastes_one_mp3_and_transcribes_original_wav(self):
+        self.engine.config.auto_transcribe_voice = True
+        self.engine.client = engine.QaClient(["Hele opname"])
+        self.start()
+        note = self.engine.active_session.voice
+        note.mode, note.window = "whatsapp", 123
+        note.editor = voice_note.parse_editor(b"YWJj|@whatsapp")
+        self.assertTrue(note.editor.whatsapp)
+        self.assertFalse(note.editor.wavs)
+        kb = voice_note.WindowsKeyboard.return_value
+        kb.user32.GetForegroundWindow.return_value = 123
+        kb.held_modifiers.return_value = ()
+        kb.clipboard_free.return_value = True
+        with mock.patch.object(voice_note, "editor_identity", return_value=note.editor), \
+                mock.patch.object(voice_note, "clipboard_sequence", return_value=31), \
+                mock.patch.object(voice_note, "still_copied", return_value=True), \
+                mock.patch.object(engine, "VOICE_PASTE_GRACE_SECONDS", 0), \
+                mock.patch.object(engine, "replace_if_unchanged", return_value=True) as replace:
+            self.engine.stop_recording()
+            self._wait_auto()
+        wav = self.engine.last_voice_path
+        self.assertEqual(wav.suffix, ".wav")
+        self.assertEqual(wav.read_bytes()[44:], self.pcm.tobytes())
+        mp3 = wav.with_suffix(".mp3")
+        self.file_copy.assert_called_once_with(mp3, expected=31)
+        self.assertTrue(mp3.read_bytes().startswith(b"\xff"))
+        self.assertLess(mp3.stat().st_size, wav.stat().st_size)
+        self.assertEqual(kb.send_key.call_count, 4)
+        self.assertTrue(self.engine.last_voice_whatsapp)
+        replace.assert_called_once_with(87, "Hele opname ")
+        self.assertEqual(self.engine.client.audio.transcriptions.calls, 1)
+        self.copy.assert_not_called()
+        saved, = voice_note.recent_voices(wav.parent)
+        saved.copy(wav.parent, mp3_sequence=56)
+        self.file_copy.assert_called_with(mp3, expected=56)
+        self.assertEqual(kb.send_key.call_count, 4)
+
+    def test_whatsapp_changed_clipboard_and_conversion_failure_never_paste_wav_or_path(self):
+        self.start()
+        self.engine.stop_recording()
+        wav = self.engine.last_voice_path
+        self.file_copy.reset_mock()
+        with mock.patch.object(voice_note, "clipboard_sequence", return_value=31):
+            note = voice_note.VoiceNote()
+            note.mode, note.editor = "web", voice_note.Editor(b"chat", whatsapp=True)
+            self.file_copy.return_value = 0
+            self.assertFalse(note.deliver(wav))
+            self.assertTrue(note.clipboard_replaced)
+            self.file_copy.assert_called_once_with(wav.with_suffix(".mp3"), expected=31)
+            self.file_copy.reset_mock()
+            with mock.patch("lameenc.Encoder", side_effect=ValueError):
+                note = voice_note.VoiceNote()
+                note.mode = "whatsapp"
+                self.assertFalse(note.deliver(wav))
+                self.assertEqual(note.paste_sequence, 31)
+                self.assertFalse(note.clipboard_replaced)
+                self.assertFalse(list(wav.parent.glob("*.tmp")))
+                self.assertTrue(wav.exists())
+                self.file_copy.assert_not_called()
+            self.copy.assert_not_called()
+            voice_note.WindowsKeyboard.return_value.send_key.assert_not_called()
 
     def test_chat_file_only_ignores_t3_budget_and_never_pastes_a_path(self):
         note = voice_note.VoiceNote()

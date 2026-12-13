@@ -766,12 +766,12 @@ class SettingsWindow(QWidget):
             "During a voice note or within two minutes of stopping, send it to Groq for dictation. "
             "The text is copied. Press Ctrl+V to paste it.", "hint", wrap=True))
         self.chat_paste_switch = ToggleSwitch(
-            "Paste WAV files in other chats", config.paste_voice_in_chats,
+            "Paste audio files in other chats", config.paste_voice_in_chats,
         )
         self.chat_paste_switch.toggled.connect(lambda _checked: self.mark_dirty())
         shortcut_card.body.addWidget(self.chat_paste_switch)
         shortcut_card.body.addWidget(label(
-            "Focus the message box in Signal, WhatsApp, Messenger or another supported chat. "
+            "Focus the message box in WhatsApp (MP3), Signal, Messenger or another supported chat (WAV). "
             "The chat app may upload the attachment before you send. Check the recipient.",
             "hint", wrap=True))
         self.voice_auto_switch = ToggleSwitch(

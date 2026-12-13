@@ -464,6 +464,12 @@ class TrayBehaviourTests(unittest.TestCase):
             button.click()
             copy.assert_called_once_with(path)
             self.assertTrue(button.isHidden())
+            tray.engine.last_voice_whatsapp = True
+            tray.set_engine_state("voice_text_only")
+            self.assertEqual(button.text(), "Copy MP3")
+            with mock.patch.object(tray, "restore_mp3") as restore:
+                button.click()
+                self.assertEqual(restore.call_args.args[0].path, path)
             tray.engine.last_voice_path = None
             tray.populate_restore_menu()
             tray.restore_menu.actions()[0].menu().actions()[0].trigger()

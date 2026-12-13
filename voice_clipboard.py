@@ -20,9 +20,9 @@ def drop_files(path: Path) -> bytes:
     return header + (str(path.absolute()) + "\0\0").encode("utf-16-le")
 
 
-def copy_file(path: Path) -> int:
+def copy_file(path: Path, *, expected: int | None = None) -> int:
     """Return the clipboard sequence number while we still own the write lock."""
-    return _publish(CF_HDROP, drop_files(path))
+    return _publish(CF_HDROP, drop_files(path), expected)
 
 
 def replace_if_unchanged(sequence: int, text: str) -> bool:
