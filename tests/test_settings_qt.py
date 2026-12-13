@@ -417,8 +417,8 @@ class SettingsWindowTests(unittest.TestCase):
 
     def test_switches_and_text_fields_round_trip(self):
         _, controller, window = self.open_window(make_config(api_key="old", language="nl", prompt="Oud"))
-        self.assertFalse(window.voice_auto_switch.isChecked())
-        self.assertFalse(window.chat_paste_switch.isChecked())
+        self.assertTrue(window.voice_auto_switch.isChecked())
+        self.assertTrue(window.chat_paste_switch.isChecked())
         window.chat_paste_switch.click()
         window.voice_auto_switch.click()
         window.paste_switch.click()
@@ -433,8 +433,8 @@ class SettingsWindowTests(unittest.TestCase):
         window.save()
         saved = controller.applied[-1]
         self.assertFalse(saved.paste_after_transcription)
-        self.assertTrue(saved.auto_transcribe_voice)
-        self.assertTrue(saved.paste_voice_in_chats)
+        self.assertFalse(saved.auto_transcribe_voice)
+        self.assertFalse(saved.paste_voice_in_chats)
         self.assertTrue(saved.remove_final_period)
         self.assertFalse(saved.autostart)
         self.assertEqual((saved.language, saved.prompt, saved.model, saved.api_key), ("en", "Projectoverleg", "whisper-large-v3", "new-key"))

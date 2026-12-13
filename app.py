@@ -188,6 +188,9 @@ class StatusBubble(QWidget):
 
     SIZES = {"processing": (176, 48)}
     TIMER_STOP_GAP = 10
+    VOICE_BARS = 5
+    QUIET_SECONDS = 5
+    QUIET_LABEL = "Check mic"
 
     def __init__(self, on_click) -> None:
         super().__init__(None, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint
@@ -218,6 +221,8 @@ class StatusBubble(QWidget):
         self.wave_envelope = 0.0
         self.audio_level_provider = lambda: 0.0
         self.recording_started_at = 0.0
+        self.last_signal_at = 0.0
+        self.quiet_width = 0
         self.spinner_started_at = 0.0
         self.pill_size = QSize(44, 44)
         self.wave_timer = QTimer(self)
@@ -266,10 +271,12 @@ class StatusBubble(QWidget):
         return 0 if self.transcribe_button.isHidden() else self.transcribe_button.width() + 8
 
     def voice_extension(self) -> int:
-        return self.transcription_width() if self.state == "recording" and self.voice else 0
+        if self.state == "recording" and self.voice:
+            return self.transcription_width() + self.quiet_width
+        return 0
 
     def set_voice_hover(self, hovered: bool) -> None:
-        if self.state != "recording" or not self.voice or hovered == bool(self.voice_extension()):
+        if self.state != "recording" or not self.voice or hovered == bool(self.transcription_width()):
             return
         self.offer_transcription(hovered)
         self.fit_window()
@@ -300,7 +307,7 @@ class StatusBubble(QWidget):
         screen = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
         if screen is None:
             return
-        # Reveal Transcribe to the left without moving the timer or stop target.
+        # Reveal Transcribe and mic warnings to the left of the fixed stop target.
         extra = self.voice_extension()
         x, y = bottom_centered_position(self.width() - extra, self.height(), screen.availableGeometry())
         self.move(x - extra, y)
@@ -409,25 +416,36 @@ class StatusBubble(QWidget):
 
     def start_wave(self) -> None:
         self.recording_started_at = time.perf_counter()
+        self.last_signal_at = self.recording_started_at
+        self.quiet_width = 0
         self.wave_levels = [0.0] * WAVE_BAR_COUNT
         self.wave_envelope = 0.0
         self.wave_tick()
-        self.wave_timer.start(250 if self.voice else WAVE_TICK_MS)
+        self.wave_timer.start(WAVE_TICK_MS)
 
     def wave_tick(self) -> None:
         if self.state != "recording":
             self.wave_timer.stop()
             return
-        if not self.voice:
-            self.wave_envelope = smooth_audio_level(self.wave_envelope, self.audio_level_provider())
-            self.wave_levels = self.wave_levels[1:] + [self.wave_envelope]
+        level = self.audio_level_provider()
+        self.wave_envelope = smooth_audio_level(self.wave_envelope, level)
+        self.wave_levels = self.wave_levels[1:] + [self.wave_envelope]
         font = self._font(10.5, QFont.Weight.DemiBold)
         metrics = QFontMetrics(font)
+        was_quiet = bool(self.quiet_width)
+        if self.voice:
+            now = time.perf_counter()
+            if level > 0:
+                self.last_signal_at = now
+            quiet = now - self.last_signal_at >= self.QUIET_SECONDS
+            if quiet != was_quiet:
+                self.quiet_width = metrics.horizontalAdvance(self.QUIET_LABEL) + 10 if quiet else 0
+                self.setWindowTitle(f"{APP_NAME} - Voice note" + (" - Check mic" if quiet else ""))
         minute_digits = len(self.elapsed_label().split(":")[0])
         timer_width = max(metrics.horizontalAdvance(f"{digit * minute_digits}:{digit * 2}")
                           for digit in "0123456789")
         width = self.timer_offset() + timer_width + self.TIMER_STOP_GAP + 30 + self.stop_margin()
-        if self.pill_size.width() != width:
+        if self.pill_size.width() != width or was_quiet != bool(self.quiet_width):
             self.resize_pill(width, 40 if self.voice else 48)
             if self.isVisible():
                 self.position()
@@ -438,7 +456,7 @@ class StatusBubble(QWidget):
         return f"{elapsed // 60:02d}:{elapsed % 60:02d}"
 
     def timer_offset(self) -> int:
-        return self.badge_width() + (30 if self.voice else 20 + WAVE_BAR_COUNT * 5 + 8)
+        return self.badge_width() + (12 + self.VOICE_BARS * 5 + 8 if self.voice else 20 + WAVE_BAR_COUNT * 5 + 8)
 
     def stop_margin(self) -> int:
         return 5 if self.voice else 10
@@ -597,19 +615,28 @@ class StatusBubble(QWidget):
         left = pill.left() + self.voice_extension()
         if self.shows_badge():
             self._paint_priority_badge(
-                painter, QRectF(left + 14, middle - 10, 20, 20), self.notice_tone(theme, card=False), 8.5,
+                painter, QRectF(left - self.quiet_width + 14, middle - 10, 20, 20),
+                self.notice_tone(theme, card=False), 8.5,
             )
         red = QColor(RECORD_RED)
         painter.setPen(Qt.PenStyle.NoPen)
-        if self.voice:
-            painter.setBrush(red)
-            painter.drawEllipse(QRectF(left + self.badge_width() + 13, middle - 4, 8, 8))
+        if self.quiet_width:
+            tone = QColor(theme.warning_text)
+            warning_left = left - self.quiet_width + self.badge_width() + 12
+            draw_glyph(painter, "warning", QRectF(warning_left, middle - 10, 20, 20), tone)
+            painter.setFont(self._font(10.5, QFont.Weight.DemiBold))
+            painter.setPen(tone)
+            painter.drawText(QRectF(warning_left + 25, pill.top(), self.quiet_width, pill.height()),
+                             Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, self.QUIET_LABEL)
         else:
-            for index, height in enumerate(self.bar_heights()):
+            heights = self.bar_heights()
+            if self.voice:
+                heights = heights[-self.VOICE_BARS:]
+            for index, height in enumerate(heights):
                 color = QColor(red)
                 color.setAlphaF(self.bar_alpha(index))
                 painter.setBrush(color)
-                x = left + self.badge_width() + 20 + index * 5
+                x = left + self.badge_width() + (12 if self.voice else 20) + index * 5
                 painter.drawRoundedRect(QRectF(x, middle - height / 2, 2.6, height), 1.3, 1.3)
         painter.setPen(text_color)
         painter.setFont(self._font(10.5, QFont.Weight.DemiBold))

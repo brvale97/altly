@@ -27,7 +27,26 @@ class ConfigStoreTests(unittest.TestCase):
             self.addCleanup(manager.stop)
         return settings_path
 
-    def test_automatic_voice_transcription_requires_an_explicit_boolean(self):
+    def test_voice_defaults_only_apply_to_new_profiles_and_respect_opt_out(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = self.patched(directory, try_read_api_key_from_keyring=lambda: (True, ""))
+            for cfg in (config_store.Config(api_key=""), config_store.load_config()):
+                self.assertTrue(cfg.auto_transcribe_voice)
+                self.assertTrue(cfg.paste_voice_in_chats)
+            config_store.save_config(cfg)
+            self.assertTrue(config_store.load_config().auto_transcribe_voice)
+            self.assertTrue(config_store.load_config().paste_voice_in_chats)
+            for raw, paste in [('{}', False), ('invalid', False), ('{"paste_voice_in_chats":true}', True)]:
+                path.write_text(raw)
+                cfg = config_store.load_config()
+                self.assertFalse(cfg.auto_transcribe_voice)
+                self.assertEqual(cfg.paste_voice_in_chats, paste)
+            cfg.paste_voice_in_chats = False
+            config_store.save_config(cfg)
+            for key in ("auto_transcribe_voice", "paste_voice_in_chats"):
+                self.assertFalse(getattr(config_store.load_config(), key))
+
+    def test_saved_voice_options_require_an_explicit_boolean(self):
         with tempfile.TemporaryDirectory() as directory:
             path = self.patched(directory, try_read_api_key_from_keyring=lambda: (True, ""))
             for value in (None, "true", "false", 1, False):

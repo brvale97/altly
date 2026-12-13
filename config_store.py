@@ -20,7 +20,7 @@ import keyring
 from dictation_core import normalize_custom_words, normalize_word_replacements
 from text_cleanup import DEFAULT_CLEANUP_MODEL, normalize_cleanup_prompt
 
-APP_VERSION = "0.2.13.1"
+APP_VERSION = "0.2.13.2"
 APP_NAME = "Groq Insert Dictation"
 APP_SLUG = "GroqInsertDictation"
 GITHUB_REPO = "brvale97/groq-windows"
@@ -91,8 +91,8 @@ class Config:
     shortcut: str = "insert"
     voice_shortcut: str = "alt+x"
     voice_text_shortcut: str = "alt+shift+x"
-    auto_transcribe_voice: bool = False
-    paste_voice_in_chats: bool = False
+    auto_transcribe_voice: bool = True
+    paste_voice_in_chats: bool = True
     # Microphones in order of preference: "wasapi:<name>", or "" for
     # Windows default (whatever Windows uses). Never empty.
     input_devices: tuple[str, ...] = ("",)
@@ -188,7 +188,10 @@ def stored_input_devices(data: dict, env: dict[str, str]) -> tuple[str, ...]:
 
 def load_config() -> Config:
     data: dict = {}
-    if SETTINGS_PATH.exists():
+    # Earlier versions omitted these keys when off. Never enable uploads
+    # during an upgrade, or if an existing settings file is unreadable.
+    new_profile = not SETTINGS_PATH.exists()
+    if not new_profile:
         try:
             loaded = json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
             if isinstance(loaded, dict):
@@ -216,8 +219,8 @@ def load_config() -> Config:
         shortcut=str(data.get("shortcut") or env.get("DICTATION_SHORTCUT") or "insert"),
         voice_shortcut=str(data.get("voice_shortcut", "alt+x") or ""),
         voice_text_shortcut=str(data.get("voice_text_shortcut", "alt+shift+x") or ""),
-        auto_transcribe_voice=data.get("auto_transcribe_voice") is True,
-        paste_voice_in_chats=data.get("paste_voice_in_chats") is True,
+        auto_transcribe_voice=data.get("auto_transcribe_voice", new_profile) is True,
+        paste_voice_in_chats=data.get("paste_voice_in_chats", new_profile) is True,
         input_devices=stored_input_devices(data, env),
         sample_rate=positive_int(data.get("sample_rate") or env.get("DICTATION_SAMPLE_RATE"), 16_000),
         channels=positive_int(data.get("channels") or env.get("DICTATION_CHANNELS"), 1),
@@ -250,7 +253,7 @@ def save_config(config: Config, *, allow_keyring_mutation: bool | None = None) -
         allow_keyring_mutation = config.keyring_read_succeeded
     data = {}
     for key, value in asdict(config).items():
-        # Keep settings written by earlier versions byte-identical on startup.
+        # An absent flag in a saved profile still means off, as in 0.2.13.
         if key in {"auto_transcribe_voice", "paste_voice_in_chats"} and not value:
             continue
         if (key == "voice_shortcut" and value == "alt+x") or (

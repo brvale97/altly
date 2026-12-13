@@ -409,12 +409,20 @@ the shortcut. The tray menu can also start a voice note.
 The app saves a mono 16 kHz PCM WAV in the app data folder under
 `voice-notes`. Use **Open voice notes** in the tray to manage these files.
 They stay on this PC until you remove them. They are separate from transcription
-history. By default, Alt+X recording and delivery use no Groq key, transcription,
-silence removal or AI cleanup.
+history. The saved audio is untrimmed. New profiles automatically paste audio
+in supported chats and send it to Groq for a clipboard transcript after pasting,
+even before you send the message. Existing profiles keep both settings.
+You can turn either option off in **Settings → Dictate**.
+
+The five red bars show the microphone level, just like the dictation meter.
+After five seconds below the meter threshold, **Check mic** appears.
+The timer keeps running and the bars return when sound resumes. A quiet
+pause can also trigger this warning. The meter shows sound, not speech quality.
 
 On Windows the clipboard receives a single file, like Copy in Explorer.
 T3 can upload the WAV as soon as it enters a draft, before you send. The app
-never sends a message. The local clipboard remains available for another paste.
+never sends a message. The transcript replaces the file on the clipboard
+unless you have copied something else in the meantime.
 The app flags the file to exclude it from Windows history and cloud sync.
 
 Groq checks the closed WAV's byte count together with WAVs visible as file
@@ -432,7 +440,7 @@ or a one-hour safety stop can end a voice note early. Check interrupted audio.
 
 ### Paste a voice note in another chat
 
-Turn on **Settings → Dictate → Paste WAV files in other chats**. Focus the
+With **Paste WAV files in other chats** enabled, focus the
 message box before pressing Alt+X. Stay in the same conversation and press
 Alt+X again to stop. The app attempts one file paste. It never presses Send.
 Check the recipient and attachment yourself. Some clients start uploading
@@ -449,7 +457,7 @@ size limits. A WAV attachment can look different from a native voice message.
 
 ### Copy text automatically after pasting audio
 
-In **Settings → Dictate**, enable **Copy transcript after pasting a voice note**.
+**Copy transcript after pasting a voice note** requires a configured Groq key.
 This also applies to other chats when chat paste is enabled.
 After sending the paste shortcut for the WAV or its T3 path, the app
 automatically sends the recording to Groq, even if you never send the draft.
@@ -470,7 +478,7 @@ transcribes it from the beginning with Groq. With automatic paste enabled,
 the app pastes only the text in the original window. If focus changed, look
 for **Text copied** and paste manually. The app never presses Enter.
 
-During recording the small bar shows a red dot, elapsed time and a stop button.
+During recording the small bar shows input levels, elapsed time and a stop button.
 For clipboard-only conversion, press **Alt+Shift+X** or hover over the bar
 and click **Transcribe**. You can also click **Transcribe** on the "Voice note copied" notice
 for eight seconds, or use the shortcut for two minutes after stopping. Later,

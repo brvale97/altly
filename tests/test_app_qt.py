@@ -174,14 +174,16 @@ class StatusBubbleTests(unittest.TestCase):
         self.bubble.show_notice("Text copied")
         self.assertTrue(button.isHidden())
 
-    def test_compact_voice_has_no_wave_and_keeps_stop_in_place(self):
+    def test_compact_voice_shows_real_levels_and_keeps_stop_in_place(self):
         bubble = self.bubble
         self.levels[:] = [0.8]
         bubble.set_state("voice_recording")
         bubble.set_voice_hover(False)
         bubble.recording_started_at -= 11
         bubble.wave_tick()
-        self.assertEqual(self.levels, [0.8])
+        self.assertFalse(self.levels)
+        self.assertGreater(max(bubble.bar_heights()[-bubble.VOICE_BARS:]), 3)
+        self.assertEqual(bubble.wave_timer.interval(), app.WAVE_TICK_MS)
         self.assertEqual(bubble.elapsed_label(), "00:11")
         self.assertLess(bubble.pill_size.width(), 150)
         self.assertEqual(bubble.pill_size.height(), 40)
@@ -207,6 +209,42 @@ class StatusBubbleTests(unittest.TestCase):
         bubble.set_state("recording")
         self.assertEqual(bubble.wave_timer.interval(), app.WAVE_TICK_MS)
         self.assertFalse(self.levels)
+
+    def test_voice_quiet_warning_recovers_and_resets_without_stopping(self):
+        b = self.bubble
+        with mock.patch.object(app.time, "perf_counter", return_value=100.0) as clock:
+            b.set_state("voice_recording")
+            b.set_voice_hover(False)
+            compact = b.geometry()
+            clock.return_value = 104.9
+            b.wave_tick()
+            self.assertFalse(b.quiet_width)
+            self.assertEqual(set(b.bar_heights()), {3.0})
+            clock.return_value = 105.0
+            b.wave_tick()
+            self.assertIn("Check mic", b.windowTitle())
+            self.assertGreater(b.width(), compact.width())
+            self.assertEqual(b.geometry().right(), compact.right())
+            b.set_voice_hover(True)
+            b.grab()
+            self.assertTrue(b.transcribe_button.isVisible())
+            self.assertEqual(b.geometry().right(), compact.right())
+            b.set_voice_hover(False)
+            self.levels.append(0.7)
+            b.wave_tick()
+            self.assertEqual(b.geometry(), compact)
+            self.assertNotIn("Check mic", b.windowTitle())
+            clock.return_value = 110.1
+            b.wave_tick()
+            self.assertTrue(b.quiet_width)
+            self.assertFalse(self.clicks)
+            b.set_state("idle")
+            b.set_state("voice_recording")
+            self.assertFalse(b.quiet_width)
+            b.set_state("recording")
+            clock.return_value += 20
+            b.wave_tick()
+            self.assertFalse(b.quiet_width)
 
     def test_notice_hides_after_a_few_seconds(self):
         self.bubble.show_notice("Transcript too short")
