@@ -1,4 +1,4 @@
-"""Local T3 voice notes with Windows file paste and a path fallback."""
+"""Windows voice notes. Only T3 can receive a local path instead of a file."""
 
 from __future__ import annotations
 
@@ -25,11 +25,49 @@ from windows_paste import WindowsKeyboard, paste_clipboard
 _EDITOR = r"""
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
-function Read-Editor([long]$handle) {
+function Read-Chat($root, $e, $mode) {
+    $current = $e.Current
+    if (!$current.IsEnabled -or $current.IsPassword) { return '-' }
+    $label = $current.Name
+    if ($label -match '(?i)search|zoeken|zoek |filter|password|wachtwoord|address bar|adresbalk') { return '-' }
+    if ($e.GetCurrentPropertyValue([Windows.Automation.ValuePattern]::IsReadOnlyProperty) -eq $true) { return '-' }
+    $message = $label -match '(?i)(^|\s)(message|bericht|mensaje|nachricht|mensagem|messaggio|aa)(\s|$|[.:,])'
+    $composer = $current.ClassName -match '(^| )(ql-editor|ProseMirror|QTextEdit|compose-input|input-message-input|slateTextArea_\w+)( |$)'
+    if (!($message -or $composer)) { return '-' }
+    $id = ($e.GetRuntimeId() -join '.') + '|' + $label + '|' + $root.Current.Name
+    if ($mode -eq 'web') {
+        # A browser edit alone could be a search box, form or address bar.
+        # Only inspect the ancestor document URL, never the editable value.
+        $node = $e
+        $url = $null
+        for ($i=0; $i -lt 50; $i++) {
+            $node = [Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($node)
+            if (!$node) { break }
+            if ($node.Current.ControlType -eq [Windows.Automation.ControlType]::Document) {
+                $url = $node.GetCurrentPropertyValue([Windows.Automation.ValuePattern]::ValueProperty)
+                break
+            }
+        }
+        if (!$url -or $url -notmatch '^https://((www\.)?messenger\.com/|((www|web|m)\.)?facebook\.com/|web\.whatsapp\.com/|web\.telegram\.org/|((canary|ptb)\.)?discord\.com/channels/|app\.slack\.com/|teams\.(live|microsoft)\.com/|chat\.google\.com/)') { return '-' }
+        if ($url -match '^https://([^/]+\.)?facebook\.com/' -and !$message) { return '-' }
+        $id += '|' + $url
+    }
+    $pattern = $e.GetCurrentPattern([Windows.Automation.TextPattern]::Pattern)
+    foreach ($range in $pattern.GetSelection()) {
+        if ($range.CompareEndpoints('Start',$range,'End') -ne 0) { return '-' }
+    }
+    # Keep window titles and document URLs inside the UI Automation helper.
+    $hash = [Security.Cryptography.SHA256]::Create()
+    try { return [Convert]::ToBase64String($hash.ComputeHash([Text.Encoding]::UTF8.GetBytes($id))) + '|' }
+    finally { $hash.Dispose() }
+}
+function Read-Editor([long]$handle, $mode) {
     $root = [Windows.Automation.AutomationElement]::FromHandle([IntPtr]$handle)
     $cond = New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::ControlTypeProperty,[Windows.Automation.ControlType]::Edit)
     for ($n = 0; $n -lt 6; $n++) {
         foreach ($e in $root.FindAll([Windows.Automation.TreeScope]::Descendants, $cond)) {
+            if ($mode -ne 't3' -and $e.Current.HasKeyboardFocus) { return Read-Chat $root $e $mode }
+            if ($mode -ne 't3') { continue }
             if (!$e.Current.HasKeyboardFocus -or $e.Current.ClassName -notmatch '(^| )composer-tiptap( |$)' -or
                 $e.Current.Name -notmatch '^(Message|Bericht)( |$)') { continue }
             $pattern = $e.GetCurrentPattern([Windows.Automation.TextPattern]::Pattern)
@@ -55,7 +93,8 @@ function Read-Editor([long]$handle) {
 }
 while ($null -ne ($line = [Console]::ReadLine())) {
     try {
-        $reply = if ($line -eq '0') { 'ready' } else { Read-Editor ([long]$line) }
+        $handle, $mode = $line.Split(' ')
+        $reply = if ($handle -eq '0') { 'ready' } else { Read-Editor ([long]$handle) $mode }
         [Console]::WriteLine([string]$reply)
     } catch { [Console]::WriteLine('-') }
 }
@@ -69,6 +108,26 @@ _worker = None
 
 
 MAX_AUDIO_BYTES = 50 * 1024 * 1024
+CHAT_APPS = {
+    "signal.exe", "signal beta.exe", "whatsapp.exe", "whatsapp.root.exe", "messenger.exe",
+    "telegram.exe", "discord.exe", "discordcanary.exe", "discordptb.exe", "slack.exe",
+    "ms-teams.exe", "teams.exe", "element.exe", "signal-desktop.exe",
+}
+BROWSERS = {
+    "chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "vivaldi.exe", "opera.exe",
+    "msedge_proxy.exe", "chrome_proxy.exe", "msedgewebview2.exe",
+}
+
+
+def target_mode(app: str, chats: bool) -> str:
+    app = app.casefold()
+    if app in {"t3 code (beta).exe", "t3 code.exe"}:
+        return "t3"
+    if chats and app in CHAT_APPS:
+        return "chat"
+    if chats and app in BROWSERS:
+        return "web"
+    return ""
 
 
 @dataclass(frozen=True)
@@ -107,7 +166,7 @@ def reference(path: Path) -> str:
     return f"Spraakbericht [{os.environ.get('COMPUTERNAME', 'PC')}] {path} "
 
 
-def editor_identity(hwnd: int) -> Editor | None:
+def editor_identity(hwnd: int, mode: str = "t3") -> Editor | None:
     global _worker
     with _editor_lock:
         try:
@@ -123,7 +182,7 @@ def editor_identity(hwnd: int) -> Editor | None:
             timeout.daemon = True
             timeout.start()
             try:
-                worker.stdin.write(f"{int(hwnd)}\n".encode("ascii"))
+                worker.stdin.write(f"{int(hwnd)} {mode}\n".encode("ascii"))
                 worker.stdin.flush()
                 reply = worker.stdout.readline().strip()
                 if hwnd and reply and reply != b"-":
@@ -178,11 +237,12 @@ class VoiceWriter:
 
 
 class VoiceNote:
-    def __init__(self) -> None:
+    def __init__(self, *, chats: bool = False) -> None:
         self.started = time.monotonic()
         self.writer: VoiceWriter | None = None
         self.start_window = 0
         self.window = 0
+        self.mode = ""
         self.editor: Editor | None = None
         self.as_file = False
         self.clipboard_replaced = False
@@ -193,12 +253,13 @@ class VoiceNote:
             keyboard = WindowsKeyboard()
             hwnd = keyboard.user32.GetForegroundWindow()
             self.start_window = hwnd
-            if hwnd and keyboard.foreground_app().casefold() in {"t3 code (beta).exe", "t3 code.exe"}:
+            self.mode = target_mode(keyboard.foreground_app(), chats)
+            if hwnd and self.mode:
                 self.window = hwnd
                 threading.Thread(target=self._identify, daemon=True).start()
 
     def _identify(self) -> None:
-        self.editor = editor_identity(self.window)
+        self.editor = editor_identity(self.window, self.mode)
 
     def paste_transcript(self, text: str) -> bool:
         """Only the live dictation shortcut may paste, in the original window."""
@@ -209,7 +270,7 @@ class VoiceNote:
         def guard() -> bool:
             if keyboard.user32.GetForegroundWindow() != self.start_window:
                 return False
-            if self.window and (not self.editor or editor_identity(self.window) != self.editor):
+            if self.window and (not self.editor or editor_identity(self.window, self.mode) != self.editor):
                 return False
             return pyperclip.paste() == text and keyboard.user32.GetForegroundWindow() == self.start_window
 
@@ -218,11 +279,18 @@ class VoiceNote:
     def deliver(self, path: Path) -> bool:
         editor = self.editor
         sequence = None
-        if not self.interrupted and fits_audio_budget(path, editor):
+        chat = self.mode in {"chat", "web"}
+        if not self.interrupted and (chat or fits_audio_budget(path, editor)):
             try:
                 sequence = copy_file(path)
             except OSError:
+                if chat:
+                    self.clipboard_replaced = True
+                    return False
                 pass  # Try the regular text clipboard if file transfer is unavailable.
+        if chat and sequence is None:
+            self.clipboard_replaced = True
+            return False
         self.as_file = sequence is not None
         text = reference(path)
         if not self.as_file:
@@ -237,7 +305,7 @@ class VoiceNote:
             return keyboard.user32.GetForegroundWindow() == self.window
 
         def guard() -> bool:
-            if not still_here() or editor_identity(self.window) != editor:
+            if not still_here() or editor_identity(self.window, self.mode) != editor:
                 return False
             matches = still_copied(sequence) if sequence is not None else pyperclip.paste() == text
             self.clipboard_replaced = not matches

@@ -301,6 +301,57 @@ class VoiceNoteTests(unittest.TestCase):
             for invalid in ("?", "../file.wav", "b"*32 + ".wav"):
                 self.assertFalse(voice_note.fits_audio_budget(current, voice_note.Editor(b"id", (invalid,))))
 
+    def test_chat_paste_is_opt_in_and_limited_to_chat_apps_and_browsers(self):
+        for app in ("Signal.exe", "WhatsApp.Root.exe", "WHATSAPP.EXE", "Messenger.exe",
+                    "Discord.exe", "ms-teams.exe", "Telegram.exe", "Slack.exe"):
+            self.assertEqual(voice_note.target_mode(app, True), "chat")
+            self.assertEqual(voice_note.target_mode(app, False), "")
+        for app in ("chrome.exe", "msedge.exe", "firefox.exe", "brave.exe"):
+            self.assertEqual(voice_note.target_mode(app, True), "web")
+            self.assertEqual(voice_note.target_mode(app, False), "")
+        for app in ("explorer.exe", "cmd.exe", "notepad.exe", "other-signal.exe", ""):
+            self.assertEqual(voice_note.target_mode(app, True), "")
+        self.assertEqual(voice_note.target_mode("T3 Code (Beta).exe", False), "t3")
+
+    def test_chat_file_only_ignores_t3_budget_and_never_pastes_a_path(self):
+        note = voice_note.VoiceNote()
+        note.window, note.editor = 123, voice_note.Editor(b"chat")
+        path = self.root / "example.wav"
+        path.write_bytes(b"RIFF")
+        kb = voice_note.WindowsKeyboard.return_value
+        kb.user32.GetForegroundWindow.return_value = 123
+        kb.held_modifiers.return_value = ()
+        kb.clipboard_free.return_value = True
+        for mode in ("chat", "web"):
+            note.mode = mode
+            with mock.patch.object(voice_note, "MAX_AUDIO_BYTES", 1), \
+                    mock.patch.object(voice_note, "editor_identity", return_value=note.editor) as identify, \
+                    mock.patch.object(voice_note, "still_copied", return_value=True):
+                self.file_copy.side_effect = None
+                kb.send_key.reset_mock()
+                self.assertTrue(note.deliver(path))
+                identify.assert_called_once_with(123, mode)
+                self.assertEqual(note.paste_sequence, 87)
+                self.assertEqual(kb.send_key.call_count, 4)
+                self.file_copy.side_effect = OSError("clipboard busy")
+                self.assertFalse(note.deliver(path))
+                self.assertEqual(kb.send_key.call_count, 4)
+                self.copy.assert_not_called()
+
+    def test_changed_chat_editor_or_focus_keeps_file_for_manual_paste(self):
+        note = voice_note.VoiceNote()
+        note.window, note.editor, note.mode = 123, voice_note.Editor(b"original"), "chat"
+        kb = voice_note.WindowsKeyboard.return_value
+        kb.held_modifiers.return_value = ()
+        kb.clipboard_free.return_value = True
+        for handle, editor in [(124, note.editor), (123, None), (123, voice_note.Editor(b"other"))]:
+            kb.user32.GetForegroundWindow.return_value = handle
+            with mock.patch.object(voice_note, "editor_identity", return_value=editor), \
+                    mock.patch.object(voice_note, "still_copied", return_value=True):
+                self.assertFalse(note.deliver(self.root / "example.wav"))
+                self.assertTrue(note.as_file)
+                kb.send_key.assert_not_called()
+
     def test_file_guard_checks_sequence_and_existing_attachments(self):
         path = self.root / "test.wav"
         path.write_bytes(b"RIFF")

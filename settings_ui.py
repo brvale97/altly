@@ -745,7 +745,7 @@ class SettingsWindow(QWidget):
         shortcut_card.body.addLayout(row)
         self.shortcut_hint = label(SHORTCUT_TIP, "hint", wrap=True)
         shortcut_card.body.addWidget(self.shortcut_hint)
-        shortcut_card.body.addWidget(label("T3 voice note", "hint"))
+        shortcut_card.body.addWidget(label("Voice note", "hint"))
         self.voice_shortcut = QLineEdit(config.voice_shortcut)
         self.voice_shortcut.setPlaceholderText("Disabled")
         self.voice_shortcut.setAccessibleName("Voice note shortcut")
@@ -754,8 +754,7 @@ class SettingsWindow(QWidget):
         shortcut_card.body.addWidget(label(
             "Press once to start, again to stop. Right-click the recorder to discard. "
             "Press the dictation shortcut during a voice note to transcribe it instead. "
-            "Otherwise, this pastes a WAV in T3 Code. T3 can upload it before you send. "
-            "Over 50 MiB of audio, the app pastes a path instead.",
+            "T3 Code can upload a WAV before you send. Above 50 MiB of audio, T3 gets a path instead.",
             "hint", wrap=True))
         shortcut_card.body.addWidget(label("Transcribe voice note with Groq", "hint"))
         self.voice_text_shortcut = QLineEdit(config.voice_text_shortcut)
@@ -766,8 +765,17 @@ class SettingsWindow(QWidget):
         shortcut_card.body.addWidget(label(
             "During a voice note or within two minutes of stopping, send it to Groq for dictation. "
             "The text is copied. Press Ctrl+V to paste it.", "hint", wrap=True))
+        self.chat_paste_switch = ToggleSwitch(
+            "Paste WAV files in other chats", config.paste_voice_in_chats,
+        )
+        self.chat_paste_switch.toggled.connect(lambda _checked: self.mark_dirty())
+        shortcut_card.body.addWidget(self.chat_paste_switch)
+        shortcut_card.body.addWidget(label(
+            "Focus the message box in Signal, WhatsApp, Messenger or another supported chat. "
+            "The chat app may upload the attachment before you send. Check the recipient.",
+            "hint", wrap=True))
         self.voice_auto_switch = ToggleSwitch(
-            "Copy transcript after pasting a voice note in T3", config.auto_transcribe_voice,
+            "Copy transcript after pasting a voice note", config.auto_transcribe_voice,
         )
         self.voice_auto_switch.toggled.connect(lambda _checked: self.mark_dirty())
         shortcut_card.body.addWidget(self.voice_auto_switch)
@@ -1781,6 +1789,7 @@ class SettingsWindow(QWidget):
             voice_shortcut=voice,
             voice_text_shortcut=voice_text,
             auto_transcribe_voice=self.voice_auto_switch.isChecked(),
+            paste_voice_in_chats=self.chat_paste_switch.isChecked(),
             input_devices=tuple(self.device_priority),
             paste_after_transcription=self.paste_switch.isChecked(),
             remove_final_period=self.remove_period_switch.isChecked(),

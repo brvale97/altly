@@ -31,10 +31,12 @@ class ConfigStoreTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = self.patched(directory, try_read_api_key_from_keyring=lambda: (True, ""))
             for value in (None, "true", "false", 1, False):
-                path.write_text(json.dumps({"auto_transcribe_voice": value}))
+                path.write_text(json.dumps({"auto_transcribe_voice": value, "paste_voice_in_chats": value}))
                 self.assertFalse(config_store.load_config().auto_transcribe_voice)
-            config_store.save_config(config_store.Config(auto_transcribe_voice=True))
+                self.assertFalse(config_store.load_config().paste_voice_in_chats)
+            config_store.save_config(config_store.Config(auto_transcribe_voice=True, paste_voice_in_chats=True))
             self.assertTrue(config_store.load_config().auto_transcribe_voice)
+            self.assertTrue(config_store.load_config().paste_voice_in_chats)
 
     def test_voice_shortcuts_can_be_disabled(self):
         with tempfile.TemporaryDirectory() as directory:

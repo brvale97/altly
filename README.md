@@ -430,12 +430,31 @@ the conversation, model and attachment before sending. If focus changes, use
 Ctrl+V in the intended editor. Windows desktop lock, an unavailable microphone
 or a one-hour safety stop can end a voice note early. Check interrupted audio.
 
+### Paste a voice note in another chat
+
+Turn on **Settings → Dictate → Paste WAV files in other chats**. Focus the
+message box before pressing Alt+X. Stay in the same conversation and press
+Alt+X again to stop. The app attempts one file paste. It never presses Send.
+Check the recipient and attachment yourself. Some clients start uploading
+attachments before you send.
+
+The app recognizes message boxes in desktop apps including Signal, WhatsApp,
+Messenger, Discord, Slack, Telegram and Teams. Supported browser pages include
+Messenger, Facebook chat, WhatsApp Web, Telegram Web, Discord, Slack, Teams
+and Google Chat. Recognition depends on what the app exposes to Windows
+accessibility tools. If the editor cannot be identified, use Ctrl+V manually.
+Local path fallback and T3's 50 MiB budget apply only to T3 automatic paste.
+Other chats receive a WAV file attachment, subject to their own format and
+size limits. A WAV attachment can look different from a native voice message.
+
 ### Copy text automatically after pasting audio
 
-In **Settings → Dictate**, enable **Copy transcript after pasting a voice note
-in T3**. After sending the paste shortcut for the WAV or its path, the app
+In **Settings → Dictate**, enable **Copy transcript after pasting a voice note**.
+This also applies to other chats when chat paste is enabled.
+After sending the paste shortcut for the WAV or its T3 path, the app
 automatically sends the recording to Groq, even if you never send the draft.
-The recording stays in the draft. The transcript goes to the clipboard only.
+The chat may reject the WAV. The app cannot verify that it was accepted.
+The transcript goes to the clipboard only.
 Wait for **Text copied** and use Ctrl+V wherever you want the text.
 
 The microphone remains available while Groq works. Starting a new recording

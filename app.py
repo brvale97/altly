@@ -916,7 +916,7 @@ class TrayApp:
         elif state == "voice_text_failed":
             self.bubble.show_notice("Could not transcribe", "WAV saved. Retry from the tray.", visible_ms=6000)
         elif state == "voice_interrupted":
-            self.bubble.show_notice("Recording interrupted", "Saved the captured audio. Paste with Ctrl+V.")
+            self.bubble.show_notice("Recording interrupted", "Check the saved audio in Open voice notes.")
         elif state == "voice_saved":
             self.bubble.show_notice("Voice note saved", "Use the tray menu to copy its path or open the WAV.")
         elif state == "voice_failed":

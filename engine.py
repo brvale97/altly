@@ -671,7 +671,7 @@ class DictationEngine:
                 session = RecordingSession(
                     input_device=None, sample_rate=16_000, channels=1, model="", language="", prompt="",
                     word_replacements=(), paste_after_transcription=False, remove_final_period=False,
-                    client=None, voice=VoiceNote(),
+                    client=None, voice=VoiceNote(chats=config.paste_voice_in_chats),
                 )
             elif self.client is None or (not config.api_key and not isinstance(self.client, QaClient)):
                 session = None
