@@ -58,6 +58,7 @@ from engine import (  # noqa: E402
 from history import HistoryEntry, RecordingEntry, RecordingHistory, TranscriptionHistory  # noqa: E402
 from hotkeys import HotkeyError, HotkeyListener  # noqa: E402
 from microphone_test import MicrophoneTest, MicrophoneTestStatus  # noqa: E402
+from voice_note import SavedVoice, recent_voices  # noqa: E402
 from settings_ui import MICROPHONE_TEST_KEY, SettingsWindow  # noqa: E402
 from ui_theme import app_icon, apply_theme, current_theme, draw_glyph  # noqa: E402
 from windows_services import (  # noqa: E402
@@ -200,8 +201,7 @@ class StatusBubble(QWidget):
         self.on_cancel = None
         self.transcribe_button = QPushButton("Transcribe", self)
         self.transcribe_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.transcribe_button.setToolTip("Send this voice note to Groq and copy the text")
-        self.transcribe_button.setAccessibleName("Transcribe voice note with Groq")
+        self.recovery: SavedVoice | None = None
         self.transcribe_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.transcribe_button.hide()
         self.voice = False
@@ -253,9 +253,15 @@ class StatusBubble(QWidget):
         self.pill_size = QSize(width, height)
         self.fit_window()
 
-    def offer_transcription(self, enabled: bool) -> None:
+    def offer_transcription(self, enabled: bool, recovery: SavedVoice | None = None) -> None:
         button = self.transcribe_button
+        self.recovery = recovery
+        enabled = enabled or recovery is not None
         if enabled:
+            button.setText("Copy WAV" if recovery else "Transcribe")
+            button.setAccessibleName("Copy saved voice note" if recovery else "Transcribe voice note with Groq")
+            button.setToolTip("Copy the recording for manual paste" if recovery else
+                              "Send this voice note to Groq and copy the text")
             theme = current_theme()
             button.setStyleSheet(
                 f"QPushButton {{background: {theme.accent_soft}; color: {theme.accent_text}; "
@@ -389,11 +395,11 @@ class StatusBubble(QWidget):
     def show_notice(
         self, message: str, detail: str = "", *, glyph: str = "warning",
         visible_ms: int = NOTICE_VISIBLE_MS, opens_microphone_settings: bool = False,
-        transcribe: bool = False,
+        transcribe: bool = False, recovery: SavedVoice | None = None,
     ) -> None:
         self.stop_animations()
         self.state = "notice"
-        self.offer_transcription(transcribe)
+        self.offer_transcription(transcribe, recovery)
         self.message = message
         self.notice_detail = detail
         self.notice_glyph = glyph
@@ -894,7 +900,7 @@ class TrayApp:
             self.hotkeys = HotkeyListener(self.engine.on_shortcut)
             self.voice_hotkeys = HotkeyListener(self.engine.on_voice_shortcut)
             self.voice_text_hotkeys = HotkeyListener(self.engine.on_voice_text)
-            self.bubble.transcribe_button.clicked.connect(lambda: self.engine.on_voice_text())
+            self.bubble.transcribe_button.clicked.connect(self.on_voice_action)
             self.bubble.on_cancel = lambda: threading.Thread(target=self.engine.cancel_voice, daemon=True).start()
             self.hotkey_error: str | None = None
             self.settings_window: SettingsWindow | None = None
@@ -904,6 +910,8 @@ class TrayApp:
             self.tray.activated.connect(self.on_tray_activated)
             self.menu = QMenu()
             self.menu.addAction("Voice note · Start / stop", self.engine.on_voice_shortcut)
+            self.restore_menu = self.menu.addMenu("Restore voice note")
+            self.restore_menu.aboutToShow.connect(self.populate_restore_menu)
             self.transcribe_action = self.menu.addAction(
                 "Transcribe last voice note with Groq", lambda: self.engine.on_voice_text(recent_only=False),
             )
@@ -944,14 +952,62 @@ class TrayApp:
                 pass
         self.transcribe_action.setText("Transcribe last voice note with Groq" + stamp)
         self.transcribe_action.setEnabled(self.engine.state == "idle" and bool(stamp))
+        self.restore_menu.setEnabled(self.engine.state == "idle")
+
+    def populate_restore_menu(self) -> None:
+        for action in self.restore_menu.actions():
+            if action.menu() is not None:
+                action.menu().deleteLater()
+        self.restore_menu.clear()
+        notes = recent_voices(config_store.APP_DIR / "voice-notes")
+        if not notes:
+            self.restore_menu.addAction("No saved recordings").setEnabled(False)
+        for note in notes:
+            menu = self.restore_menu.addMenu(note.label())
+            menu.addAction("Copy WAV", lambda checked=False, item=note: self.restore_voice(item))
+            menu.addAction("Copy path for T3", lambda checked=False, item=note: self.restore_voice(item, as_path=True))
+
+    def on_voice_action(self) -> None:
+        if self.bubble.recovery is not None:
+            self.restore_voice(self.bubble.recovery)
+        else:
+            self.engine.on_voice_text()
+
+    def restore_voice(self, note: SavedVoice, *, as_path: bool = False) -> None:
+        if self.engine.state != "idle":
+            return
+        try:
+            note.copy(config_store.APP_DIR / "voice-notes", as_path=as_path)
+        except FileNotFoundError:
+            self.bubble.show_notice("Recording changed", "Choose another saved note in Restore voice note.")
+        except Exception:
+            self.bubble.show_notice("Clipboard unavailable", "Try Restore voice note again.")
+        else:
+            self.bubble.show_notice("Path copied" if as_path else "WAV copied",
+                                    "Check the draft first. Paste once with Ctrl+V.", glyph="copy")
+
+    def recovery_note(self) -> SavedVoice | None:
+        path = self.engine.last_voice_path
+        return SavedVoice.read(path) if path else None
 
     def set_engine_state(self, state: str) -> None:
         if state == "voice_copied":
-            shortcut = self.config.voice_text_shortcut if not self.hotkey_error else ""
-            hint = f"Groq · {shortcut.title()}" if shortcut else "Convert to text with Groq"
-            self.bubble.show_notice("Voice note copied", hint, glyph="copy", transcribe=True, visible_ms=8000)
+            self.bubble.show_notice("Voice note copied", "Paste with Ctrl+V.", glyph="copy",
+                                    transcribe=True, visible_ms=8000)
         elif state == "voice_transcribing":
-            self.bubble.show_notice("Voice note pasted", "Transcribing with Groq…", glyph="copy")
+            self.bubble.show_notice("Voice note saved", "Transcribing with Groq…", glyph="copy")
+        elif state == "voice_recovering":
+            self.bubble.show_notice("Check your draft", "Audio saved. Transcribing with Groq…")
+        elif state in ("voice_text_only", "voice_check_draft"):
+            title = "Text copied · Check T3" if state == "voice_check_draft" else "Text copied · Audio not pasted"
+            self.bubble.show_notice(title, "If missing, copy the WAV and press Ctrl+V.",
+                                    recovery=self.recovery_note(), visible_ms=10000)
+        elif state == "voice_unconfirmed":
+            self.bubble.show_notice("Check T3 for the WAV", "If missing, copy and paste once with Ctrl+V.",
+                                    recovery=self.recovery_note(), visible_ms=10000)
+        elif state == "voice_manual_t3":
+            self.bubble.show_notice("Not pasted in T3", "Audio copied. Check the draft, then press Ctrl+V.",
+                                    glyph="copy", visible_ms=10000)
         elif state == "voice_clipboard_changed":
             self.bubble.show_notice("Clipboard changed", "Kept your newer copy. Use the tray to retry.")
         elif state == "voice_text_ready":
@@ -969,7 +1025,8 @@ class TrayApp:
         elif state == "voice_interrupted":
             self.bubble.show_notice("Recording interrupted", "Check the saved audio in Open voice notes.")
         elif state == "voice_saved":
-            self.bubble.show_notice("Voice note saved", "Use the tray menu to copy its path or open the WAV.")
+            self.bubble.show_notice("Voice note saved", "Check your draft before pasting.",
+                                    recovery=self.recovery_note(), visible_ms=8000)
         elif state == "voice_failed":
             self.bubble.show_notice("Could not save voice note", "Check the microphone and available disk space.")
         elif state == "voice_cancelled":

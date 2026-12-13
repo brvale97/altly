@@ -20,7 +20,7 @@ import keyring
 from dictation_core import normalize_custom_words, normalize_word_replacements
 from text_cleanup import DEFAULT_CLEANUP_MODEL, normalize_cleanup_prompt
 
-APP_VERSION = "0.2.13.2"
+APP_VERSION = "0.2.13.3"
 APP_NAME = "Groq Insert Dictation"
 APP_SLUG = "GroqInsertDictation"
 GITHUB_REPO = "brvale97/groq-windows"
@@ -90,7 +90,7 @@ class Config:
     word_replacements: tuple[tuple[str, str], ...] = ()
     shortcut: str = "insert"
     voice_shortcut: str = "alt+x"
-    voice_text_shortcut: str = "alt+shift+x"
+    voice_text_shortcut: str = ""
     auto_transcribe_voice: bool = True
     paste_voice_in_chats: bool = True
     # Microphones in order of preference: "wasapi:<name>", or "" for
@@ -218,7 +218,7 @@ def load_config() -> Config:
         word_replacements=normalize_word_replacements(raw_word_replacements, strict=False),
         shortcut=str(data.get("shortcut") or env.get("DICTATION_SHORTCUT") or "insert"),
         voice_shortcut=str(data.get("voice_shortcut", "alt+x") or ""),
-        voice_text_shortcut=str(data.get("voice_text_shortcut", "alt+shift+x") or ""),
+        voice_text_shortcut=str(data.get("voice_text_shortcut") or ""),
         auto_transcribe_voice=data.get("auto_transcribe_voice", new_profile) is True,
         paste_voice_in_chats=data.get("paste_voice_in_chats", new_profile) is True,
         input_devices=stored_input_devices(data, env),
@@ -257,7 +257,7 @@ def save_config(config: Config, *, allow_keyring_mutation: bool | None = None) -
         if key in {"auto_transcribe_voice", "paste_voice_in_chats"} and not value:
             continue
         if (key == "voice_shortcut" and value == "alt+x") or (
-                key == "voice_text_shortcut" and value == "alt+shift+x"):
+                key == "voice_text_shortcut" and not value):
             continue
         if key == "input_devices":
             data["input_device"] = value[0] if value else ""

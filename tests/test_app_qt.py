@@ -444,6 +444,36 @@ class TrayBehaviourTests(unittest.TestCase):
         tray.on_bubble_click()
         tray.open_settings.assert_called_with("dictate")
 
+    def test_missed_paste_action_and_history_copy_only_the_selected_wav(self):
+        tray = self.tray_with_engine()
+        tray.bubble = app.StatusBubble(tray.on_bubble_click)
+        self.addCleanup(tray.bubble.destroy_bubble)
+        tray.bubble.transcribe_button.clicked.connect(tray.on_voice_action)
+        tray.restore_menu = app.QMenu()
+        self.addCleanup(tray.restore_menu.deleteLater)
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(app.config_store, "APP_DIR", Path(folder)), \
+                mock.patch("voice_note.copy_file") as copy:
+            directory = Path(folder) / "voice-notes"
+            directory.mkdir()
+            path = directory / ("a" * 32 + ".wav")
+            path.write_bytes(bytes(32044))
+            tray.engine.last_voice_path = path
+            tray.set_engine_state("voice_text_only")
+            button = tray.bubble.transcribe_button
+            self.assertEqual(button.text(), "Copy WAV")
+            button.click()
+            copy.assert_called_once_with(path)
+            self.assertTrue(button.isHidden())
+            tray.engine.last_voice_path = None
+            tray.populate_restore_menu()
+            tray.restore_menu.actions()[0].menu().actions()[0].trigger()
+            self.assertEqual(copy.call_count, 2)
+            tray.set_engine_state("voice_recording")
+            tray.bubble.set_voice_hover(True)
+            self.assertEqual(button.text(), "Transcribe")
+            self.assertIsNone(tray.bubble.recovery)
+            tray.engine.on_shortcut.assert_not_called()
+
     def test_missing_microphones_show_a_notice_that_leads_to_settings(self):
         tray = self.tray_with_engine()
         tray.set_engine_state("no_microphone")

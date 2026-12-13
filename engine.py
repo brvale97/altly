@@ -554,12 +554,14 @@ class DictationEngine:
                 self.emit_state(result)
                 play_sound("success.wav" if result in ("voice_text_ready", "idle") else "error.wav")
 
-    def _auto_transcribe(self, path: Path, sequence: int) -> None:
+    def _auto_transcribe(self, path: Path, sequence: int, recovery: str = "") -> None:
         """Never hold the microphone lock during the request or send a second paste."""
         ready_at = time.monotonic() + VOICE_PASTE_GRACE_SECONDS
         result = "voice_text_failed"
         try:
             result = self._voice_text_result(path, None, auto=(sequence, ready_at))
+            if recovery and result == "voice_text_ready":
+                result = recovery
         except NoSpeechDetected:
             result = "voice_silent"
         except Exception as exc:
@@ -1020,15 +1022,20 @@ class DictationEngine:
             self.last_voice_time = time.monotonic()
             self.last_voice_path = path
             if for_text:
+                logging.info("Voice delivery: explicit text conversion, no WAV paste")
                 return  # The caller owns the processing state until the text is ready.
             pasted = note.deliver(path)
             if note.interrupted:
                 state = "voice_interrupted"
             elif note.clipboard_replaced:
                 state = "voice_saved"
-            elif pasted and note.paste_sequence and self.config.auto_transcribe_voice:
-                state = "voice_transcribing"
+            elif note.paste_sequence and self.config.auto_transcribe_voice:
+                state = "voice_transcribing" if pasted else "voice_recovering"
                 auto_path = path
+            elif note.unconfirmed:
+                state = "voice_unconfirmed"
+            elif not pasted and note.mode == "t3":
+                state = "voice_manual_t3"
             else:
                 state = "idle" if pasted else "voice_copied"
             play_sound("success.wav")
@@ -1042,8 +1049,11 @@ class DictationEngine:
                     self._auto_path = auto_path
                 self.emit_state(state)
                 if auto_path is not None:
-                    threading.Thread(target=self._auto_transcribe, args=(auto_path, note.paste_sequence),
-                                     name="voice-after-paste", daemon=True).start()
+                    recovery = ""
+                    if not pasted:
+                        recovery = "voice_check_draft" if note.unconfirmed else "voice_text_only"
+                    threading.Thread(target=self._auto_transcribe, args=(auto_path, note.paste_sequence, recovery),
+                                     name="voice-after-recording", daemon=True).start()
 
     def audio_callback(self, indata, frames, time_info, status) -> None:
         if status:

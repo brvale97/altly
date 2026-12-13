@@ -60,6 +60,9 @@ class ConfigStoreTests(unittest.TestCase):
     def test_voice_shortcuts_can_be_disabled(self):
         with tempfile.TemporaryDirectory() as directory:
             self.patched(directory, try_read_api_key_from_keyring=lambda: (True, ""))
+            self.assertEqual(config_store.load_config().voice_text_shortcut, "")
+            config_store.save_config(config_store.Config(api_key="", voice_text_shortcut="alt+shift+x"))
+            self.assertEqual(config_store.load_config().voice_text_shortcut, "alt+shift+x")
             config_store.save_config(config_store.Config(api_key="", voice_shortcut="", voice_text_shortcut=""))
             current = config_store.load_config()
             self.assertEqual((current.voice_shortcut, current.voice_text_shortcut), ("", ""))

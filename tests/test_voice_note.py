@@ -33,7 +33,8 @@ class VoiceNoteTests(unittest.TestCase):
                 self.done.set()
 
         self.engine = engine.DictationEngine(
-            Config(api_key=""), state_callback=state, recording_history=RecordingHistory(self.root / "history"),
+            Config(api_key="", auto_transcribe_voice=False), state_callback=state,
+            recording_history=RecordingHistory(self.root / "history"),
         )
         self.engine._open_input = mock.Mock(return_value=(mock.Mock(), engine.InputChoice(3, "Synthetic", 1, True)))
         self.engine._watch_input = mock.Mock()
@@ -171,11 +172,10 @@ class VoiceNoteTests(unittest.TestCase):
             self.assertEqual(self.states[-2:], ["voice_transcribing", "voice_text_ready"])
             self.assertTrue(self.engine.last_voice_path.is_file())
 
-    def test_auto_skips_manual_paste_interruption_and_opt_out(self):
-        for case in ("manual", "interrupt", "off", "no_token", "clipboard_changed"):
+    def test_auto_skips_interruption_and_opt_out(self):
+        for case in ("interrupt", "off", "no_token", "clipboard_changed"):
             self.states.clear()
             note = self._auto_setup()
-            note.deliver.return_value = case != "manual"
             note.interrupted = case == "interrupt"
             note.clipboard_replaced = case == "clipboard_changed"
             self.engine.config.auto_transcribe_voice = case != "off"
@@ -184,6 +184,85 @@ class VoiceNoteTests(unittest.TestCase):
             self.engine.stop_recording()
             self.assertIsNone(self.engine._auto_path)
             self.assertEqual(self.engine.client.audio.transcriptions.calls, 0)
+
+    def test_auto_still_copies_text_and_offers_recovery_after_missing_paste(self):
+        for uncertain in (False, True):
+            self.states.clear()
+            note = self._auto_setup()
+            note.mode = "t3"
+            note.unconfirmed = uncertain
+            note.deliver.return_value = False
+            with mock.patch.object(engine, "VOICE_PASTE_GRACE_SECONDS", 0), \
+                    mock.patch.object(engine, "replace_if_unchanged", return_value=True) as replace:
+                self.engine.stop_recording()
+                self._wait_auto()
+                replace.assert_called_once_with(87, "Hele opname ")
+                result = "voice_check_draft" if uncertain else "voice_text_only"
+                self.assertEqual(self.states[-2:], ["voice_recovering", result])
+                self.assertEqual(self.engine.client.audio.transcriptions.calls, 1)
+                self.assertTrue(self.engine.last_voice_path.is_file())
+
+    def test_history_copies_selected_wav_or_path_without_pasting(self):
+        self.start()
+        self.engine.stop_recording()
+        first = self.engine.last_voice_path
+        os.utime(first, (100, 100))
+        self.states.clear()
+        self.start()
+        self.engine.stop_recording()
+        directory = first.parent
+        (directory / "unrelated.wav").write_bytes(b"a" * 100)
+        (directory / ("0" * 32 + ".part")).write_bytes(b"a" * 100)
+        newer, older = voice_note.recent_voices(directory)
+        self.assertEqual(older.path, first)
+        self.assertIn("0:01", older.label())
+        self.assertEqual(newer.path, self.engine.last_voice_path)
+        self.file_copy.reset_mock()
+        older.copy(directory)
+        self.file_copy.assert_called_once_with(first)
+        older.copy(directory, as_path=True)
+        self.copy.assert_called_once_with(voice_note.reference(first))
+        voice_note.WindowsKeyboard.return_value.send_key.assert_not_called()
+        first.write_bytes(b"replaced")
+        with self.assertRaises(FileNotFoundError):
+            older.copy(directory)
+        with self.assertRaises(FileNotFoundError):
+            newer.copy(self.root)
+        self.file_copy.assert_called_once()
+
+    def test_t3_retry_only_before_first_paste_then_check_exact_chip(self):
+        path = self.root / ("a" * 32 + ".wav")
+        path.write_bytes(b"RIFF")
+        original = voice_note.Editor(b"editor")
+        other = voice_note.Editor(b"changed")
+        confirmed = voice_note.Editor(b"editor", (path.name,))
+        wrong = voice_note.Editor(b"editor", ("b" * 32 + ".wav",))
+        kb = voice_note.WindowsKeyboard.return_value
+        kb.held_modifiers.return_value = ()
+        kb.clipboard_free.return_value = True
+        kb.user32.GetForegroundWindow.return_value = 42
+        for reads, keys, accepted in [
+                ([None, original, original, confirmed], 4, True),
+                ([original, original, confirmed], 4, True),
+                ([original, wrong, wrong, wrong], 4, False),
+                ([original, other], 4, False),
+                ([None, other], 0, False),
+                ([other], 0, False),
+                ([confirmed], 0, False),
+                ([None, None], 0, False)]:
+            note = voice_note.VoiceNote()
+            note.window, note.editor, note.mode = 42, original, "t3"
+            kb.send_key.reset_mock()
+            with self.subTest(reads=reads), mock.patch.object(voice_note, "editor_identity", side_effect=reads), \
+                    mock.patch.object(voice_note, "still_copied", return_value=True):
+                self.assertEqual(note.deliver(path), accepted)
+                self.assertEqual(kb.send_key.call_count, keys)
+                self.assertEqual(note.unconfirmed, bool(keys and not accepted))
+
+        with mock.patch.object(voice_note, "paste_clipboard", side_effect=OSError("input error")) as send:
+            self.assertFalse(note.deliver(path))
+            self.assertTrue(note.unconfirmed)
+            send.assert_called_once()
 
     def test_auto_preserves_newer_clipboard_and_reports_failure(self):
         for case in ("changed", "failed"):
@@ -501,7 +580,8 @@ class VoiceNoteTests(unittest.TestCase):
             self.assertEqual(self.engine.state, "recording")
 
     def test_installed_config_used_only_for_explicit_conversion_and_not_saved(self):
-        config = Config(api_key="test-key", model="whisper-large-v3", language="nl", cleanup_enabled=False)
+        config = Config(api_key="test-key", model="whisper-large-v3", language="nl", cleanup_enabled=False,
+                        auto_transcribe_voice=False)
         client = mock.Mock()
         client.audio.transcriptions.create.return_value = mock.Mock(text="Hallo", segments=[])
         self.engine.config = config

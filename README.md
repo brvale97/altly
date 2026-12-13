@@ -410,7 +410,7 @@ The app saves a mono 16 kHz PCM WAV in the app data folder under
 `voice-notes`. Use **Open voice notes** in the tray to manage these files.
 They stay on this PC until you remove them. They are separate from transcription
 history. The saved audio is untrimmed. New profiles automatically paste audio
-in supported chats and send it to Groq for a clipboard transcript after pasting,
+in supported chats and send it to Groq for a clipboard transcript on stop,
 even before you send the message. Existing profiles keep both settings.
 You can turn either option off in **Settings → Dictate**.
 
@@ -432,11 +432,26 @@ and path. The path route requires an agent with access to that PC. Keep the
 PC reachable until the transfer finishes. **Copy last voice note as path** in
 the tray gives you the path for the latest recording in this app session.
 
-Automatic paste checks the foreground T3 window, the focused editor identity,
-its message label, visible WAVs, clipboard and absence of a selection. Check
-the conversation, model and attachment before sending. If focus changes, use
-Ctrl+V in the intended editor. Windows desktop lock, an unavailable microphone
+Automatic paste checks the foreground T3 window, focused editor, conversation
+or draft route, visible WAVs, clipboard and absence of a selection. A thread
+title can change while recording. A different thread or an unknown route
+blocks the paste. Check the conversation and attachment before sending.
+Windows desktop lock, an unavailable microphone
 or a one-hour safety stop can end a voice note early. Check interrupted audio.
+
+### Recover a missing WAV
+
+The app can retry once if no paste key was sent and the original T3 editor
+and clipboard still match. After Ctrl+V it checks for the exact WAV in the
+draft. A delayed upload, sending the draft or removing a chip can all make
+the result uncertain. The app never sends a second Ctrl+V automatically.
+
+Check the draft first. If the file is missing, click **Copy WAV** on the
+notification, focus the correct conversation and press Ctrl+V once.
+**Copy WAV** replaces the clipboard text. You can also use **Restore voice note**
+in the tray, select one of the twelve latest recordings by time and duration
+and choose **Copy WAV** or **Copy path for T3**. This works after a restart.
+Use **Open voice notes** for older files. Recovery only copies to the clipboard.
 
 ### Paste a voice note in another chat
 
@@ -450,25 +465,22 @@ The app recognizes message boxes in desktop apps including Signal, WhatsApp,
 Messenger, Discord, Slack, Telegram and Teams. Supported browser pages include
 Messenger, Facebook chat, WhatsApp Web, Telegram Web, Discord, Slack, Teams
 and Google Chat. Recognition depends on what the app exposes to Windows
-accessibility tools. If the editor cannot be identified, use Ctrl+V manually.
+accessibility tools. If the editor cannot be identified, use **Restore voice note**.
 Local path fallback and T3's 50 MiB budget apply only to T3 automatic paste.
 Other chats receive a WAV file attachment, subject to their own format and
 size limits. A WAV attachment can look different from a native voice message.
 
-### Copy text automatically after pasting audio
+### Copy text automatically after recording
 
-**Copy transcript after pasting a voice note** requires a configured Groq key.
-This also applies to other chats when chat paste is enabled.
-After sending the paste shortcut for the WAV or its T3 path, the app
-automatically sends the recording to Groq, even if you never send the draft.
-The chat may reject the WAV. The app cannot verify that it was accepted.
+**Copy transcript after recording a voice note** requires a configured Groq key.
+When enabled, stopping a voice note sends it to Groq even if you never
+send the draft, the app cannot paste or you record outside a supported chat.
+Cancelled and interrupted recordings are excluded.
 The transcript goes to the clipboard only.
 Wait for **Text copied** and use Ctrl+V wherever you want the text.
 
 The microphone remains available while Groq works. Starting a new recording
-or copying something else takes priority over a pending transcript. If the
-app leaves the voice note for manual paste, automatic transcription stays
-off for that note. Use **Transcribe** if you still want the text.
+or copying something else takes priority over a pending transcript.
 
 ### Turn a voice note into text
 
@@ -479,10 +491,10 @@ the app pastes only the text in the original window. If focus changed, look
 for **Text copied** and paste manually. The app never presses Enter.
 
 During recording the small bar shows input levels, elapsed time and a stop button.
-For clipboard-only conversion, press **Alt+Shift+X** or hover over the bar
-and click **Transcribe**. You can also click **Transcribe** on the "Voice note copied" notice
-for eight seconds, or use the shortcut for two minutes after stopping. Later,
-use **Transcribe last voice note with Groq** in the tray. This works for the
+For clipboard-only conversion, hover over the bar and click **Transcribe**.
+The optional manual shortcut in Settings is off by default. If configured,
+it works while recording and for two minutes after stopping. Later, use
+**Transcribe last voice note with Groq** in the tray. This works for the
 most recent note in the current session until you start another voice note.
 You can change or disable the conversion shortcut in Settings.
 

@@ -756,7 +756,7 @@ class SettingsWindow(QWidget):
             "Press the dictation shortcut during a voice note to transcribe it instead. "
             "T3 Code can upload a WAV before you send. Above 50 MiB of audio, T3 gets a path instead.",
             "hint", wrap=True))
-        shortcut_card.body.addWidget(label("Transcribe voice note with Groq", "hint"))
+        shortcut_card.body.addWidget(label("Manual transcription shortcut (optional)", "hint"))
         self.voice_text_shortcut = QLineEdit(config.voice_text_shortcut)
         self.voice_text_shortcut.setPlaceholderText("Disabled")
         self.voice_text_shortcut.setAccessibleName("Transcribe voice note shortcut")
@@ -775,13 +775,13 @@ class SettingsWindow(QWidget):
             "The chat app may upload the attachment before you send. Check the recipient.",
             "hint", wrap=True))
         self.voice_auto_switch = ToggleSwitch(
-            "Copy transcript after pasting a voice note", config.auto_transcribe_voice,
+            "Copy transcript after recording a voice note", config.auto_transcribe_voice,
         )
         self.voice_auto_switch.toggled.connect(lambda _checked: self.mark_dirty())
         shortcut_card.body.addWidget(self.voice_auto_switch)
         shortcut_card.body.addWidget(label(
-            "Automatically sends the recording to Groq after pasting the WAV or path, even before "
-            "you send your message. Anything you copy in the meantime stays on the clipboard.",
+            "Sends the recording to Groq when you stop, even if the attachment was not pasted or "
+            "you never send the message. Anything you copy in the meantime stays on the clipboard.",
             "hint", wrap=True))
         page.addWidget(shortcut_card)
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import logging
 import os
 import queue
 import re
@@ -74,7 +75,24 @@ function Read-Editor([long]$handle, $mode) {
             foreach ($range in $pattern.GetSelection()) {
                 if ($range.CompareEndpoints('Start',$range,'End') -ne 0) { return "-" }
             }
-            $id = ($e.GetRuntimeId() -join '.') + '|' + $e.Current.Name
+            # The first response can rename the thread during recording. T3 puts
+            # that mutable title in the edit label. Bind to the actual route
+            # instead, including the environment, and never read draft text.
+            $node = $e
+            $route = $null
+            for ($i=0; $i -lt 50; $i++) {
+                $node = [Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($node)
+                if (!$node) { break }
+                if ($node.Current.ControlType -eq [Windows.Automation.ControlType]::Document) {
+                    $url = $node.GetCurrentPropertyValue([Windows.Automation.ValuePattern]::ValueProperty)
+                    if ($url -cmatch '^t3code://app/#/((?:linked/[^/?#]+/)?[^/?#]+/[^/?#]+)(?:\?.*)?$') {
+                        $route = $Matches[1]
+                    }
+                    break
+                }
+            }
+            if (!$route) { return '-' }
+            $id = ($e.GetRuntimeId() -join '.') + '|' + $route
             # Attachment chips live inside the focused edit control. Never search
             # sidebar entries, other conversations or the user's draft text.
             $buttons = New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::ControlTypeProperty,[Windows.Automation.ControlType]::Button)
@@ -101,7 +119,7 @@ while ($null -ne ($line = [Console]::ReadLine())) {
 """
 
 
-# Keep UI Automation warm. Only the two shortcut presses query a window.
+# Keep UI Automation warm. Only recording, delivery and its bounded check query a window.
 # Closing the parent's pipe ends the helper. It never monitors the foreground.
 _editor_lock = threading.Lock()
 _worker = None
@@ -164,6 +182,50 @@ def fits_audio_budget(path: Path, editor: Editor | None) -> bool:
 
 def reference(path: Path) -> str:
     return f"Spraakbericht [{os.environ.get('COMPUTERNAME', 'PC')}] {path} "
+
+
+@dataclass(frozen=True)
+class SavedVoice:
+    path: Path
+    modified_ns: int
+    size: int
+    inode: int
+
+    @classmethod
+    def read(cls, path: Path) -> SavedVoice | None:
+        if not re.fullmatch(r"[a-f0-9]{32}\.wav", path.name):
+            return None
+        try:
+            if path.is_symlink() or not path.is_file():
+                return None
+            info = path.stat()
+            if info.st_size <= 44:
+                return None
+            return cls(path, info.st_mtime_ns, info.st_size, info.st_ino)
+        except OSError:
+            return None
+
+    def label(self) -> str:
+        stamp = time.strftime("%d %b %H:%M:%S", time.localtime(self.modified_ns / 1e9))
+        # VoiceWriter always writes mono 16 kHz 16-bit PCM with a 44-byte header.
+        seconds = max(1, round((self.size - 44) / 32000))
+        return f"{stamp}  ·  {seconds // 60}:{seconds % 60:02d}"
+
+    def copy(self, directory: Path, *, as_path: bool = False) -> None:
+        if self.path.parent != directory or self.read(self.path) != self:
+            raise FileNotFoundError("Saved recording changed")
+        if as_path:
+            pyperclip.copy(reference(self.path))
+        else:
+            copy_file(self.path)
+
+
+def recent_voices(directory: Path) -> list[SavedVoice]:
+    try:
+        notes = [note for path in directory.glob("*.wav") if (note := SavedVoice.read(path))]
+    except OSError:
+        return []
+    return sorted(notes, key=lambda note: note.modified_ns, reverse=True)[:12]
 
 
 def editor_identity(hwnd: int, mode: str = "t3") -> Editor | None:
@@ -247,6 +309,7 @@ class VoiceNote:
         self.as_file = False
         self.clipboard_replaced = False
         self.paste_sequence = 0
+        self.unconfirmed = False
         self.cancelled = False
         self.interrupted = False
         if os.name == "nt":
@@ -278,6 +341,7 @@ class VoiceNote:
 
     def deliver(self, path: Path) -> bool:
         editor = self.editor
+        self.unconfirmed = False
         sequence = None
         chat = self.mode in {"chat", "web"}
         if not self.interrupted and (chat or fits_audio_budget(path, editor)):
@@ -298,19 +362,60 @@ class VoiceNote:
         # Save the token before Ctrl+V, never after switching to a worker.
         self.paste_sequence = sequence if self.as_file else (clipboard_sequence() if os.name == "nt" else 0)
         if not editor or self.interrupted:
+            logging.info("Voice delivery: no original editor or interrupted, no paste")
             return False
         keyboard = WindowsKeyboard()
 
         def still_here() -> bool:
             return keyboard.user32.GetForegroundWindow() == self.window
 
+        retryable = True
+
         def guard() -> bool:
-            if not still_here() or editor_identity(self.window, self.mode) != editor:
+            nonlocal retryable
+            if not still_here():
+                retryable = False
+                return False
+            current = editor_identity(self.window, self.mode)
+            if current is None or current != editor or path.name in current.wavs:
+                retryable = current is None
                 return False
             matches = still_copied(sequence) if sequence is not None else pyperclip.paste() == text
             self.clipboard_replaced = not matches
-            return matches and still_here()
+            retryable = matches and still_here()
+            return retryable
 
         if not still_here():
+            logging.info("Voice delivery: window changed, no paste")
             return False
-        return paste_clipboard(keyboard, guard=guard) is not None
+        try:
+            sent = paste_clipboard(keyboard, guard=guard)
+            # None means the keyboard helper issued no key events. A missing chip
+            # after SendInput is ambiguous (upload, removal, send): never resend.
+            if sent is None and self.mode == "t3" and retryable and still_here() and guard():
+                logging.info("Voice delivery: retrying before first paste")
+                sent = paste_clipboard(keyboard, guard=guard)
+        except OSError:
+            # Some of the key events may already have reached the application.
+            self.unconfirmed = self.mode == "t3"
+            logging.warning("Voice delivery: input error, no second paste")
+            return False
+        if sent is None:
+            logging.info("Voice delivery: paste blocked, clipboard changed=%s", self.clipboard_replaced)
+            return False
+        if self.mode == "t3" and self.as_file:
+            for delay in (.04, .14, .32):
+                time.sleep(delay)
+                if not still_here():
+                    break
+                current = editor_identity(self.window, self.mode)
+                if not current or current.identity != editor.identity or not still_here():
+                    break
+                if path.name in current.wavs:
+                    logging.info("Voice delivery: T3 attachment confirmed")
+                    return True
+            self.unconfirmed = True
+            logging.info("Voice delivery: T3 attachment unconfirmed, no second paste")
+            return False
+        logging.info("Voice delivery: %s paste issued", "file" if self.as_file else "path")
+        return True
