@@ -1,0 +1,245 @@
+"""Local T3 voice notes with Windows file paste and a path fallback."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import os
+import queue
+import re
+import subprocess
+import threading
+import time
+import uuid
+import wave
+from dataclasses import dataclass
+from pathlib import Path
+
+import pyperclip
+
+from voice_clipboard import copy_file, still_copied
+from windows_paste import WindowsKeyboard, paste_clipboard
+
+# Use Windows' built-in UI Automation client. Read the editor identity, never
+# the draft text. Chromium can take a moment to publish its accessibility tree.
+_EDITOR = r"""
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+function Read-Editor([long]$handle) {
+    $root = [Windows.Automation.AutomationElement]::FromHandle([IntPtr]$handle)
+    $cond = New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::ControlTypeProperty,[Windows.Automation.ControlType]::Edit)
+    for ($n = 0; $n -lt 6; $n++) {
+        foreach ($e in $root.FindAll([Windows.Automation.TreeScope]::Descendants, $cond)) {
+            if (!$e.Current.HasKeyboardFocus -or $e.Current.ClassName -notmatch '(^| )composer-tiptap( |$)' -or
+                $e.Current.Name -notmatch '^(Message|Bericht)( |$)') { continue }
+            $pattern = $e.GetCurrentPattern([Windows.Automation.TextPattern]::Pattern)
+            foreach ($range in $pattern.GetSelection()) {
+                if ($range.CompareEndpoints('Start',$range,'End') -ne 0) { return "-" }
+            }
+            $id = ($e.GetRuntimeId() -join '.') + '|' + $e.Current.Name
+            # Attachment chips live inside the focused edit control. Never search
+            # sidebar entries, other conversations or the user's draft text.
+            $buttons = New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::ControlTypeProperty,[Windows.Automation.ControlType]::Button)
+            $wavs = foreach ($button in $e.FindAll([Windows.Automation.TreeScope]::Descendants, $buttons)) {
+                $label = $button.Current.Name
+                if ($label -match '\.wav(,| |$)') {
+                    if ($label -match '(?:^|, )([0-9a-f]{32}\.wav)(?:,|$)') { $Matches[1] }
+                    else { '?' }
+                }
+            }
+            return [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($id)) + '|' + ($wavs -join ',')
+        }
+        Start-Sleep -Milliseconds 60
+    }
+    return "-"
+}
+while ($null -ne ($line = [Console]::ReadLine())) {
+    try {
+        $reply = if ($line -eq '0') { 'ready' } else { Read-Editor ([long]$line) }
+        [Console]::WriteLine([string]$reply)
+    } catch { [Console]::WriteLine('-') }
+}
+"""
+
+
+# Keep UI Automation warm. Only the two shortcut presses query a window.
+# Closing the parent's pipe ends the helper. It never monitors the foreground.
+_editor_lock = threading.Lock()
+_worker = None
+
+
+MAX_AUDIO_BYTES = 50 * 1024 * 1024
+
+
+@dataclass(frozen=True)
+class Editor:
+    identity: bytes
+    wavs: tuple[str, ...] = ()
+
+
+def parse_editor(reply: bytes) -> Editor | None:
+    encoded, sep, files = reply.partition(b"|")
+    if not sep or not encoded:
+        return None
+    try:
+        identity = base64.b64decode(encoded, validate=True)
+        names = tuple(files.decode("ascii").split(",")) if files else ()
+    except ValueError:
+        return None
+    return Editor(hashlib.sha256(identity).digest(), names)
+
+
+def fits_audio_budget(path: Path, editor: Editor | None) -> bool:
+    total = path.stat().st_size
+    for name in editor.wavs if editor else ():
+        # Never turn arbitrary UI labels into file paths. Unfamiliar WAVs,
+        # including ones from other devices, have no reliable local byte count.
+        if not re.fullmatch(r"[a-f0-9]{32}\.wav", name):
+            return False
+        try:
+            total += (path.parent / name).stat().st_size
+        except OSError:
+            return False
+    return total <= MAX_AUDIO_BYTES
+
+
+def reference(path: Path) -> str:
+    return f"Spraakbericht [{os.environ.get('COMPUTERNAME', 'PC')}] {path} "
+
+
+def editor_identity(hwnd: int) -> Editor | None:
+    global _worker
+    with _editor_lock:
+        try:
+            if _worker is None or _worker.poll() is not None:
+                powershell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+                _worker = subprocess.Popen(
+                    [str(powershell), "-NoProfile", "-NonInteractive", "-Command", _EDITOR],
+                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                    creationflags=subprocess.CREATE_NO_WINDOW,
+                )
+            worker = _worker
+            timeout = threading.Timer(4, worker.kill)
+            timeout.daemon = True
+            timeout.start()
+            try:
+                worker.stdin.write(f"{int(hwnd)}\n".encode("ascii"))
+                worker.stdin.flush()
+                reply = worker.stdout.readline().strip()
+                if hwnd and reply and reply != b"-":
+                    return parse_editor(reply)
+            finally:
+                timeout.cancel()
+        except OSError:
+            if _worker is not None:
+                _worker.kill()
+                _worker = None
+    return None
+
+
+def warm_up_editor() -> None:
+    if os.name == "nt":
+        threading.Thread(target=editor_identity, args=(0,), name="voice-ready", daemon=True).start()
+
+
+class VoiceWriter:
+    """Drain the input queue off the audio callback thread, directly to disk."""
+
+    def __init__(self, frames: queue.SimpleQueue, directory: Path) -> None:
+        directory.mkdir(parents=True, exist_ok=True)
+        self.path = directory / (uuid.uuid4().hex + ".part")
+        self.frames = frames
+        self.error = None
+        self.thread = threading.Thread(target=self._write, name="voice-wav", daemon=True)
+        self.thread.start()
+
+    def _write(self) -> None:
+        try:
+            with self.path.open("xb") as file, wave.open(file, "wb") as wav:
+                wav.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+                while (frame := self.frames.get()) is not None:
+                    wav.writeframesraw(frame.tobytes())
+                if not wav.getnframes():
+                    raise ValueError("No audio recorded")
+        except Exception as exc:
+            self.error = exc
+
+    def close(self, discard=False) -> Path | None:
+        self.frames.put(None)
+        self.thread.join()
+        if discard or self.error:
+            self.path.unlink(missing_ok=True)
+            if not discard:
+                raise self.error
+            return None
+        target = self.path.with_suffix(".wav")
+        os.replace(self.path, target)
+        return target
+
+
+class VoiceNote:
+    def __init__(self) -> None:
+        self.started = time.monotonic()
+        self.writer: VoiceWriter | None = None
+        self.start_window = 0
+        self.window = 0
+        self.editor: Editor | None = None
+        self.as_file = False
+        self.clipboard_replaced = False
+        self.cancelled = False
+        self.interrupted = False
+        if os.name == "nt":
+            keyboard = WindowsKeyboard()
+            hwnd = keyboard.user32.GetForegroundWindow()
+            self.start_window = hwnd
+            if hwnd and keyboard.foreground_app().casefold() in {"t3 code (beta).exe", "t3 code.exe"}:
+                self.window = hwnd
+                threading.Thread(target=self._identify, daemon=True).start()
+
+    def _identify(self) -> None:
+        self.editor = editor_identity(self.window)
+
+    def paste_transcript(self, text: str) -> bool:
+        """Only the live dictation shortcut may paste, in the original window."""
+        if not self.start_window or self.interrupted:
+            return False
+        keyboard = WindowsKeyboard()
+
+        def guard() -> bool:
+            if keyboard.user32.GetForegroundWindow() != self.start_window:
+                return False
+            if self.window and (not self.editor or editor_identity(self.window) != self.editor):
+                return False
+            return pyperclip.paste() == text and keyboard.user32.GetForegroundWindow() == self.start_window
+
+        return paste_clipboard(keyboard, guard=guard) is not None
+
+    def deliver(self, path: Path) -> bool:
+        editor = self.editor
+        sequence = None
+        if not self.interrupted and fits_audio_budget(path, editor):
+            try:
+                sequence = copy_file(path)
+            except OSError:
+                pass  # Try the regular text clipboard if file transfer is unavailable.
+        self.as_file = sequence is not None
+        text = reference(path)
+        if not self.as_file:
+            pyperclip.copy(text)
+        if not editor or self.interrupted:
+            return False
+        keyboard = WindowsKeyboard()
+
+        def still_here() -> bool:
+            return keyboard.user32.GetForegroundWindow() == self.window
+
+        def guard() -> bool:
+            if not still_here() or editor_identity(self.window) != editor:
+                return False
+            matches = still_copied(sequence) if sequence is not None else pyperclip.paste() == text
+            self.clipboard_replaced = not matches
+            return matches and still_here()
+
+        if not still_here():
+            return False
+        return paste_clipboard(keyboard, guard=guard) is not None

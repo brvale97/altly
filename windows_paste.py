@@ -113,7 +113,8 @@ def paste_clipboard(
     *,
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
-) -> PasteReport:
+    guard: Callable[[], bool] | None = None,
+) -> PasteReport | None:
     """Send Ctrl+V to the foreground window once it can receive it."""
     api = api or WindowsKeyboard()
     started = clock()
@@ -126,6 +127,8 @@ def paste_clipboard(
         target = api.foreground_app()
     except Exception:
         target = ""
+    if guard is not None and (held or not clipboard_free or not guard() or api.held_modifiers()):
+        return None
     if held:
         # The user is still holding a shortcut key after a long wait: release it
         # rather than send Ctrl+Alt+V or Win+Ctrl+V.

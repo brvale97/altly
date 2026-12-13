@@ -45,9 +45,12 @@ from dictation_core import (
 )
 from history import RecordingEntry, RecordingHistory
 from microphone_test import windows_audio_thread
-from speech_detection import NoSpeechDetected, prepare_speech_detection, response_is_silence, speech_upload
+from speech_detection import (
+    NoSpeechDetected, prepare_speech_detection, response_is_silence, speech_upload, voice_uploads,
+)
 from text_cleanup import CleanupError, clean_transcript, compose_cleanup_prompt
 from windows_paste import paste_clipboard
+from voice_note import VoiceNote, VoiceWriter
 
 try:
     import winsound
@@ -55,6 +58,7 @@ except ImportError:  # pragma: no cover - Windows-only nicety
     winsound = None
 
 
+RECENT_VOICE_SECONDS = 120
 MIN_TRANSCRIPTION_SECONDS = 1.0
 MIN_TRANSCRIPTION_BYTES = 32_000
 POST_STOP_RECORDING_SECONDS = 0.15
@@ -397,7 +401,8 @@ class RecordingSession:
     word_replacements: tuple[tuple[str, str], ...]
     paste_after_transcription: bool
     remove_final_period: bool
-    client: Groq
+    client: Groq | None
+    voice: VoiceNote | None = None
     auto_paragraphs: bool = True
     wasapi: bool = False
     # Empty model: no AI cleanup, the literal transcript is used.
@@ -413,6 +418,18 @@ def cleanup_session_settings(config: Config) -> dict[str, str]:
         "cleanup_model": config.cleanup_model.strip(),
         "cleanup_prompt": compose_cleanup_prompt(config.cleanup_prompt, config.custom_words),
     }
+
+
+def desktop_locked() -> bool:
+    if os.name != "nt":
+        return False
+    import ctypes
+    user = ctypes.WinDLL("user32")
+    user.OpenInputDesktop.restype = ctypes.c_void_p
+    desktop = user.OpenInputDesktop(0, False, 0x0100)
+    if desktop:
+        user.CloseDesktop(ctypes.c_void_p(desktop))
+    return not desktop
 
 
 class DictationEngine:
@@ -432,6 +449,10 @@ class DictationEngine:
         # Re-reads the Windows audio devices; the app resets PortAudio here.
         self.refresh_inputs = refresh_inputs or (lambda: None)
         self.client = make_client(config.api_key)
+        self.last_voice_path: Path | None = None
+        self.last_voice_time = 0.0
+        self.last_voice_stat = None
+        self._closed = threading.Event()
         self.audio_queue: queue.SimpleQueue = queue.SimpleQueue()
         self.audio_warning: str | None = None
         self.audio_level_reading = (0.0, 0.0)
@@ -474,13 +495,114 @@ class DictationEngine:
         """
         threading.Thread(target=self.toggle_recording, name="dictation-toggle", daemon=True).start()
 
-    def toggle_recording(self) -> None:
+    def on_voice_shortcut(self) -> None:
+        threading.Thread(target=self.toggle_recording, args=(True,), name="voice-toggle", daemon=True).start()
+
+    def on_voice_text(self, *, recent_only: bool = True) -> None:
+        threading.Thread(target=self.transcribe_voice, args=(recent_only,),
+                         name="voice-to-text", daemon=True).start()
+
+    def transcribe_voice(self, recent_only: bool = True, *, dictation_note: VoiceNote | None = None) -> None:
+        """Explicit correction, never triggered by stop, focus change or clipboard content."""
+        with self.stream_transition_lock:
+            with self.lock:
+                if self._closed.is_set():
+                    return
+                recording = self.state == "recording" and self.active_session and self.active_session.voice
+                # The dictation key can only convert the exact live recording it saw.
+                # A concurrent stop, cancellation or new recording invalidates it.
+                if dictation_note is not None and recording is not dictation_note:
+                    return
+                if self.state != "idle" and not (recording and recent_only):
+                    return
+                if not recording:
+                    if not self.last_voice_path:
+                        self.emit_state("voice_missing")
+                        return
+                    if recent_only and time.monotonic() - self.last_voice_time > RECENT_VOICE_SECONDS:
+                        self.emit_state("voice_expired")
+                        return
+                    self.state = "processing"
+            if recording:
+                with windows_audio_thread():
+                    self._stop_recording(for_text=True)
+            path = self.last_voice_path
+            if path is None:
+                return  # The writer reported a failure and returned to idle.
+        self.emit_state("processing")
+        result = "voice_text_failed"
+        try:
+            result = self._voice_text_result(path, dictation_note)
+        except NoSpeechDetected:
+            result = "voice_silent"
+        except Exception as exc:
+            # API errors can include request details. Keep these out of the log.
+            logging.warning("Voice note transcription failed (%s)", type(exc).__name__)
+        finally:
+            with self.lock:
+                self.state = "idle"
+            if not self._closed.is_set():
+                self.emit_state(result)
+                play_sound("success.wav" if result in ("voice_text_ready", "idle") else "error.wav")
+
+    def _voice_text_result(self, path: Path, dictation_note: VoiceNote | None) -> str:
+        # Only the WAV just saved by this process, unchanged and in its own folder.
+        if (path.parent != config_store.APP_DIR / "voice-notes" or path.is_symlink()
+                or not path.is_file() or self._voice_stat(path) != self.last_voice_stat):
+            return "voice_missing"
+        with self.lock:
+            config, client = self.config, self.client
+        if client is None:
+            return "voice_key_missing"
+        session = self._saved_session(config, client, 16_000, 1)
+        uploads = (path,) if isinstance(client, QaClient) else voice_uploads(path)
+        parts = []
+        for upload in uploads:
+            if self._closed.is_set():
+                return "voice_text_failed"
+            part = self.transcribe(session, path, upload).strip()
+            if not part or set(part) == {"*"}:
+                return "voice_text_failed"
+            parts.append(part)
+        if not parts:
+            raise NoSpeechDetected()
+        text, _, _ = self._format_transcript(session, " ".join(parts))
+        if not text.strip() or self._closed.is_set():
+            return "voice_text_failed"
+        copied = clipboard_text(append_trailing_space(text))
+        pyperclip.copy(copied)
+        if dictation_note is not None and config.paste_after_transcription:
+            try:
+                if dictation_note.paste_transcript(copied):
+                    return "idle"
+            except Exception as exc:
+                logging.warning("Voice transcript paste failed (%s)", type(exc).__name__)
+        return "voice_text_ready"
+
+    @staticmethod
+    def _voice_stat(path: Path) -> tuple[int, int, int]:
+        stat = path.stat()
+        return stat.st_ino, stat.st_size, stat.st_mtime_ns
+
+    def cancel_voice(self) -> None:
+        with self.stream_transition_lock, windows_audio_thread():
+            with self.lock:
+                if not self.active_session or not self.active_session.voice:
+                    return
+                self.active_session.voice.cancelled = True
+            self._stop_recording()
+
+    def toggle_recording(self, voice: bool = False) -> None:
         try:
             with self.lock:
                 state = self.state
-
+                note = self.active_session.voice if self.active_session else None
             if state == "idle":
-                self.start_recording()
+                self.start_recording(voice)
+            elif state == "recording" and note is not None and not voice:
+                self.transcribe_voice(dictation_note=note)
+            elif state == "recording" and note is None and voice:
+                self.notify("Use the shortcut that started this recording to stop it.")
             elif state == "recording":
                 self.stop_recording()
             elif state == "testing":
@@ -494,16 +616,24 @@ class DictationEngine:
             self.notify(f"Could not start/stop recording: {exc}")
             play_sound("error.wav")
 
-    def start_recording(self) -> None:
+    def start_recording(self, voice: bool = False) -> None:
         with self.stream_transition_lock, windows_audio_thread():
-            self._start_recording()
+            self._start_recording(voice)
 
-    def _start_recording(self) -> None:
+    def _start_recording(self, voice: bool = False) -> None:
         with self.lock:
             if self.state != "idle":
                 return
             config = self.config
-            if self.client is None or (not config.api_key and not isinstance(self.client, QaClient)):
+            if voice:
+                # A cancelled or failed attempt must never upload an older note.
+                self.last_voice_path = None
+                session = RecordingSession(
+                    input_device=None, sample_rate=16_000, channels=1, model="", language="", prompt="",
+                    word_replacements=(), paste_after_transcription=False, remove_final_period=False,
+                    client=None, voice=VoiceNote(),
+                )
+            elif self.client is None or (not config.api_key and not isinstance(self.client, QaClient)):
                 session = None
             else:
                 session = RecordingSession(
@@ -537,8 +667,12 @@ class DictationEngine:
             self.return_attempts = {}
 
         try:
+            if session.voice:
+                session.voice.writer = VoiceWriter(self.audio_queue, config_store.APP_DIR / "voice-notes")
             stream, choice = self._open_input(self.active_selectors, session)
         except Exception as exc:
+            if session.voice and session.voice.writer:
+                session.voice.writer.close(discard=True)
             with self.lock:
                 self.state = "idle"
                 self.active_session = None
@@ -557,7 +691,7 @@ class DictationEngine:
             self.last_audio_at = time.monotonic()
 
         self.input_callback(choice)
-        self.emit_state("recording")
+        self.emit_state("voice_recording" if voice else "recording")
         play_sound("start.wav")
         self.notify("Recording started. Use your shortcut again to stop.")
         self._watch_input(stream)
@@ -596,6 +730,12 @@ class DictationEngine:
                 with self.lock:
                     if self.state != "recording" or self.stream is not stream:
                         return
+                    note = self.active_session.voice if self.active_session else None
+                if note and (note.writer.error or time.monotonic() - note.started >= 3600 or desktop_locked()):
+                    note.interrupted = True
+                    with windows_audio_thread():
+                        self._stop_recording()
+                    return
                 try:
                     active = bool(stream.active)
                 except Exception:
@@ -664,6 +804,8 @@ class DictationEngine:
                 stream, choice = self._open_input(selectors, session, exclude=frozenset(self.lost_inputs))
             except NoMicrophoneError:
                 play_sound("error.wav")
+                if session and session.voice:
+                    session.voice.interrupted = True
                 self.notify("Microphone lost. The recording up to that point is being processed.")
                 self._stop_recording()
                 return
@@ -777,7 +919,7 @@ class DictationEngine:
         with self.stream_transition_lock, windows_audio_thread():
             self._stop_recording()
 
-    def _stop_recording(self) -> None:
+    def _stop_recording(self, *, for_text: bool = False) -> None:
         with self.lock:
             if self.state != "recording":
                 return
@@ -787,10 +929,12 @@ class DictationEngine:
             session = self.active_session
             self.active_session = None
             self.active_input = None
-        self.emit_state("processing")
+        note = session.voice if session else None
+        self.emit_state("voice_saving" if note else "processing")
 
         if stream is not None:
-            time.sleep(POST_STOP_RECORDING_SECONDS)
+            if not note:
+                time.sleep(POST_STOP_RECORDING_SECONDS)
             try:
                 stream.stop()
             except Exception as exc:
@@ -801,6 +945,9 @@ class DictationEngine:
                 except Exception as exc:
                     logging.warning("Could not close input stream cleanly: %s", exc)
 
+        if note:
+            self._finish_voice(note, for_text=for_text)
+            return
         captured_frames: list[np.ndarray] = []
         while True:
             try:
@@ -818,6 +965,36 @@ class DictationEngine:
             args=(session, captured_frames),
             daemon=True,
         ).start()
+
+    def _finish_voice(self, note: VoiceNote, *, for_text: bool) -> None:
+        state = "voice_failed"
+        try:
+            path = note.writer.close(discard=note.cancelled)
+            if path is None:
+                state = "voice_cancelled"
+                return
+            state = "voice_saved"
+            self.last_voice_stat = self._voice_stat(path)
+            self.last_voice_time = time.monotonic()
+            self.last_voice_path = path
+            if for_text:
+                return  # The caller owns the processing state until the text is ready.
+            pasted = note.deliver(path)
+            if note.interrupted:
+                state = "voice_interrupted"
+            elif note.clipboard_replaced:
+                state = "voice_saved"
+            else:
+                state = "idle" if pasted else "voice_copied"
+            play_sound("success.wav")
+        except Exception:
+            logging.exception("Voice note could not be saved or pasted")
+            play_sound("error.wav")
+        finally:
+            if not for_text or self.last_voice_path is None:
+                with self.lock:
+                    self.state = "idle"
+                self.emit_state(state)
 
     def audio_callback(self, indata, frames, time_info, status) -> None:
         if status:
@@ -890,6 +1067,17 @@ class DictationEngine:
         rms = math.sqrt(sum_of_squares / sample_count) / 32768.0 if sample_count else 0.0
         return temp_path, duration, peak, rms
 
+    @staticmethod
+    def _saved_session(config: Config, client, rate: int, channels: int) -> RecordingSession:
+        return RecordingSession(
+            input_device=None, sample_rate=rate, channels=channels,
+            model=config.model, language=config.language,
+            prompt=compose_transcription_prompt(config.prompt, config.custom_words),
+            word_replacements=config.word_replacements, paste_after_transcription=False,
+            remove_final_period=config.remove_final_period, client=client,
+            auto_paragraphs=config.auto_paragraphs, **cleanup_session_settings(config),
+        )
+
     def retry_recording(self, recording_id: str) -> None:
         """Retry saved audio with current settings, without pasting into Settings."""
         with self.lock:
@@ -899,14 +1087,7 @@ class DictationEngine:
             if self.client is None or (not config.api_key and not isinstance(self.client, QaClient)):
                 raise RuntimeError("Enter your Groq API key and save your settings first.")
             entry = self.recordings.get(recording_id)
-            session = RecordingSession(
-                input_device=None, sample_rate=config.sample_rate, channels=config.channels,
-                model=config.model, language=config.language,
-                prompt=compose_transcription_prompt(config.prompt, config.custom_words),
-                word_replacements=config.word_replacements, paste_after_transcription=False,
-                remove_final_period=config.remove_final_period, client=self.client,
-                auto_paragraphs=config.auto_paragraphs, **cleanup_session_settings(config),
-            )
+            session = self._saved_session(config, self.client, config.sample_rate, config.channels)
             self.state = "processing"
         try:
             self.emit_state("processing")
@@ -976,19 +1157,8 @@ class DictationEngine:
             if isinstance(upload, tuple):
                 self.notify("Long silence at the end was not sent to Groq.")
 
-            text = apply_word_replacements(
-                self.transcribe(session, wav_path, upload).strip(),
-                session.word_replacements,
-            )
-            cleanup_wanted = bool(text and session.cleanup_model and not isinstance(session.client, QaClient))
-            cleaned = False
-            if cleanup_wanted:
-                text, cleaned = self.clean_up(session, text)
-            if session.auto_paragraphs:
-                text = format_paragraphs(text)
-            text = apply_final_period_preference(
-                text,
-                remove_final_period=session.remove_final_period,
+            text, cleanup_wanted, cleaned = self._format_transcript(
+                session, self.transcribe(session, wav_path, upload),
             )
             elapsed = time.perf_counter() - started_at
 
@@ -1044,6 +1214,23 @@ class DictationEngine:
             self.recording_changed()
             self.notify("Ready. Use your shortcut for a new recording.")
 
+    def _format_transcript(self, session: RecordingSession, raw: str) -> tuple[str, bool, bool]:
+        text = apply_word_replacements(
+            raw.strip(),
+            session.word_replacements,
+        )
+        cleanup_wanted = bool(text and session.cleanup_model and not isinstance(session.client, QaClient))
+        cleaned = False
+        if cleanup_wanted:
+            text, cleaned = self.clean_up(session, text)
+        if session.auto_paragraphs:
+            text = format_paragraphs(text)
+        text = apply_final_period_preference(
+            text,
+            remove_final_period=session.remove_final_period,
+        )
+        return text, cleanup_wanted, cleaned
+
     def clean_up(self, session: RecordingSession, text: str) -> tuple[str, bool]:
         """AI cleanup, or the literal transcript when it fails. Never loses the dictation."""
         started_at = time.perf_counter()
@@ -1095,11 +1282,13 @@ class DictationEngine:
         return getattr(transcription, "text", "") or ""
 
     def shutdown(self) -> None:
+        self._closed.set()
         with self.stream_transition_lock, windows_audio_thread():
             self._shutdown()
 
     def _shutdown(self) -> None:
         with self.lock:
+            note = self.active_session.voice if self.active_session else None
             stream = self.stream
             self.stream = None
             self.active_session = None
@@ -1117,3 +1306,5 @@ class DictationEngine:
                     stream.close()
                 except Exception:
                     pass
+        if note and note.writer:
+            note.writer.close(discard=True)

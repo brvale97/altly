@@ -1,0 +1,407 @@
+"""Synthetic audio and isolated editor identities only."""
+import os
+import tempfile
+import threading
+import time
+import unittest
+import wave
+from pathlib import Path
+from unittest import mock
+
+from qt_support import install_missing_stubs
+install_missing_stubs()
+
+import numpy as np
+import engine
+import voice_note
+import voice_clipboard
+from config_store import Config
+from history import RecordingHistory
+
+
+class VoiceNoteTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.done = threading.Event()
+        self.states = []
+
+        def state(value):
+            self.states.append(value)
+            if value in ("voice_copied", "voice_cancelled", "voice_failed", "voice_interrupted", "idle"):
+                self.done.set()
+
+        self.engine = engine.DictationEngine(
+            Config(api_key=""), state_callback=state, recording_history=RecordingHistory(self.root / "history"),
+        )
+        self.engine._open_input = mock.Mock(return_value=(mock.Mock(), engine.InputChoice(3, "Synthetic", 1, True)))
+        self.engine._watch_input = mock.Mock()
+        self.engine.transcribe_and_output = mock.Mock()
+        self.pcm = np.arange(16000, dtype=np.int16).reshape((-1, 1))
+        self.copy = mock.Mock()
+        self.file_copy = mock.Mock(return_value=87)
+        for patch in (
+            mock.patch.object(engine.config_store, "APP_DIR", self.root),
+            mock.patch.object(engine, "play_sound"),
+            mock.patch.object(voice_note.pyperclip, "copy", self.copy),
+            mock.patch.object(voice_note, "copy_file", self.file_copy),
+            mock.patch.dict(os.environ, {"COMPUTERNAME": "AMD"}),
+            mock.patch.object(voice_note, "WindowsKeyboard"),
+            mock.patch.object(engine, "speech_upload", side_effect=AssertionError),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def start(self):
+        self.engine.toggle_recording(True)
+        self.assertEqual(self.states, ["voice_recording"])
+        self.engine.audio_callback(self.pcm, len(self.pcm), None, None)
+
+    def test_voice_toggle_never_transcribes(self):
+        self.start()
+        self.engine.toggle_recording(True)
+        self.assertTrue(self.done.wait(3))
+        self.engine.transcribe_and_output.assert_not_called()
+        self.assertEqual(self.states, ["voice_recording", "voice_saving", "voice_copied"])
+        saved, = (self.root / "voice-notes").glob("*.wav")
+        self.copy.assert_not_called()
+        self.file_copy.assert_called_once_with(saved)
+        self.assertEqual(self.engine.last_voice_path, saved)
+        with wave.open(str(saved)) as audio:
+            self.assertEqual((audio.getframerate(), audio.getnchannels(), audio.getsampwidth()), (16000, 1, 2))
+            self.assertEqual(audio.readframes(16000), self.pcm.tobytes())
+        self.assertFalse(self.engine.recordings.entries)
+
+    def test_dictation_key_finishes_live_voice_once_and_pastes_text_only(self):
+        self.engine.client = engine.QaClient(["Hele opname"])
+        self.start()
+        note = self.engine.active_session.voice
+        note.start_window, note.window = 123, 0
+        keyboard = voice_note.WindowsKeyboard.return_value
+        keyboard.user32.GetForegroundWindow.return_value = 123
+        keyboard.held_modifiers.return_value = ()
+        keyboard.clipboard_free.return_value = True
+        self.engine.audio_callback(-self.pcm, len(self.pcm), None, None)
+        with mock.patch.object(voice_note.pyperclip, "paste", return_value="Hele opname "):
+            self.engine.toggle_recording()
+        self.assertEqual(self.states, ["voice_recording", "voice_saving", "processing", "idle"])
+        self.engine._open_input.assert_called_once()
+        self.assertEqual(self.engine.client.audio.transcriptions.calls, 1)
+        self.file_copy.assert_not_called()
+        self.copy.assert_called_once_with("Hele opname ")
+        self.assertEqual(keyboard.send_key.call_count, 4)
+        with wave.open(str(self.engine.last_voice_path)) as wav:
+            self.assertEqual(wav.readframes(32000), self.pcm.tobytes() + (-self.pcm).tobytes())
+
+    def test_live_dictation_respects_paste_preference(self):
+        self.engine.client = engine.QaClient(["Hallo"])
+        self.engine.config.paste_after_transcription = False
+        self.start()
+        with mock.patch.object(voice_note.VoiceNote, "paste_transcript") as paste:
+            self.engine.toggle_recording()
+        paste.assert_not_called()
+        self.copy.assert_called_once_with("Hallo ")
+        self.assertEqual(self.states[-1], "voice_text_ready")
+
+    def test_live_dictation_never_pastes_after_window_editor_or_clipboard_change(self):
+        note = voice_note.VoiceNote()
+        note.start_window = note.window = 123
+        note.editor = voice_note.Editor(b"composer")
+        keyboard = voice_note.WindowsKeyboard.return_value
+        keyboard.held_modifiers.return_value = ()
+        keyboard.clipboard_free.return_value = True
+        for hwnd, editor, clip in [(124, note.editor, "a"), (123, None, "a"), (123, note.editor, "b")]:
+            keyboard.user32.GetForegroundWindow.return_value = hwnd
+            with mock.patch.object(voice_note, "editor_identity", return_value=editor), \
+                    mock.patch.object(voice_note.pyperclip, "paste", return_value=clip):
+                self.assertFalse(note.paste_transcript("a"))
+        keyboard.send_key.assert_not_called()
+
+    def test_late_dictation_request_cannot_convert_a_finished_or_new_voice(self):
+        self.engine.client = engine.QaClient(["Wrong note"])
+        self.start()
+        previous = self.engine.active_session.voice
+        self.engine.stop_recording()
+        self.engine.transcribe_voice(dictation_note=previous)
+        self.engine.toggle_recording(True)
+        self.engine.transcribe_voice(dictation_note=previous)
+        self.assertEqual(self.engine.state, "recording")
+        self.assertEqual(self.engine.client.audio.transcriptions.calls, 0)
+        self.engine.cancel_voice()
+
+    def test_voice_shortcut_during_regular_dictation_does_not_open_a_second_stream(self):
+        self.engine.client = engine.QaClient(["Ordinary dictation"])
+        self.engine.toggle_recording()
+        current = self.engine.active_session
+        self.engine.toggle_recording(True)
+        self.assertIs(self.engine.active_session, current)
+        self.assertIsNone(current.voice)
+        self.engine._open_input.assert_called_once()
+        self.engine.stop_recording()
+
+    def test_discard(self):
+        self.start()
+        self.engine.cancel_voice()
+        self.file_copy.assert_not_called()
+        self.assertTrue(self.done.wait(3))
+        self.copy.assert_not_called()
+        self.assertFalse(list(self.root.rglob("*.wav")))
+        self.assertEqual(self.states[-1], "voice_cancelled")
+
+    def test_streams_to_disk_before_stop_and_cleans_up_on_quit(self):
+        self.start()
+        partial = self.engine.active_session.voice.writer.path
+        deadline = time.monotonic() + 3
+        while not partial.exists() or partial.stat().st_size < 16000:
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(.01)
+        self.assertFalse(list(self.root.rglob("*.wav")))
+        self.engine.shutdown()
+        self.assertFalse(partial.exists())
+        self.copy.assert_not_called()
+
+    def test_open_error_discards_partial_file(self):
+        self.engine._open_input.side_effect = RuntimeError("no device")
+        with self.assertRaises(RuntimeError):
+            self.engine.start_recording(True)
+        self.assertEqual(self.engine.state, "idle")
+        self.assertFalse(list(self.root.rglob("*.part")))
+        self.copy.assert_not_called()
+
+    def test_storage_error_never_pastes_a_path(self):
+        with mock.patch.object(voice_note.wave, "open", side_effect=OSError("disk full")):
+            self.start()
+            self.engine.stop_recording()
+        self.assertEqual(self.states[-1], "voice_failed")
+        self.assertFalse(list(self.root.rglob("*.part")))
+        self.copy.assert_not_called()
+
+    def test_long_recording_is_complete(self):
+        self.start()
+        for _ in range(1650):
+            self.engine.audio_queue.put(self.pcm)
+        self.engine.stop_recording()
+        self.assertTrue(self.done.wait(10))
+        saved, = (self.root / "voice-notes").glob("*.wav")
+        self.assertEqual(saved.stat().st_size, 1651 * 32000 + 44)
+        self.file_copy.assert_not_called()
+        self.copy.assert_called_once_with(f"Spraakbericht [AMD] {saved} ")
+
+    def test_windows_drop_is_unicode_files_only(self):
+        path = self.root / "wéér een stem.wav"
+        blob = voice_clipboard.drop_files(path)
+        self.assertEqual(blob[:20], bytes([20]) + bytes(15) + bytes([1, 0, 0, 0]))
+        self.assertEqual(blob[20:].decode("utf-16-le"), str(path) + "\0\0")
+
+    def test_falls_back_to_path_on_file_clipboard_failure(self):
+        self.file_copy.side_effect = OSError("clipboard unavailable")
+        self.start()
+        self.engine.stop_recording()
+        self.copy.assert_called_once_with(voice_note.reference(self.engine.last_voice_path))
+
+    def test_editor_and_aggregate_budget(self):
+        name = "a" * 32 + ".wav"
+        previous = self.root / name
+        previous.write_bytes(b"0123456789")
+        current = self.root / "current.wav"
+        current.write_bytes(b"1234")
+        snapshot = voice_note.parse_editor(b"ZWQ=|" + name.encode())
+        self.assertEqual(snapshot.wavs, (name,))
+        self.assertIsNone(voice_note.parse_editor(b"not a reply"))
+        with mock.patch.object(voice_note, "MAX_AUDIO_BYTES", 14):
+            self.assertTrue(voice_note.fits_audio_budget(current, snapshot))
+            current.write_bytes(b"12345")
+            self.assertFalse(voice_note.fits_audio_budget(current, snapshot))
+            for invalid in ("?", "../file.wav", "b"*32 + ".wav"):
+                self.assertFalse(voice_note.fits_audio_budget(current, voice_note.Editor(b"id", (invalid,))))
+
+    def test_file_guard_checks_sequence_and_existing_attachments(self):
+        path = self.root / "test.wav"
+        path.write_bytes(b"RIFF")
+        note = voice_note.VoiceNote()
+        note.window, note.editor = 123, voice_note.Editor(b"composer")
+        keyboard = voice_note.WindowsKeyboard.return_value
+        keyboard.user32.GetForegroundWindow.return_value = 123
+        keyboard.held_modifiers.return_value = ()
+        keyboard.clipboard_free.return_value = True
+        for seq, target, expected in [(False, note.editor, False), (True, None, False),
+                                      (True, voice_note.Editor(b"composer", ("?",)), False),
+                                      (True, note.editor, True)]:
+            with mock.patch.object(voice_note, "editor_identity", return_value=target), \
+                    mock.patch.object(voice_note, "still_copied", return_value=seq):
+                keyboard.send_key.reset_mock()
+                self.assertEqual(note.deliver(path), expected)
+                self.assertEqual(keyboard.send_key.call_count, 4 if expected else 0)
+        self.copy.assert_not_called()
+
+    def test_paste_only_when_window_editor_and_clipboard_still_match(self):
+        note = voice_note.VoiceNote()
+        path = self.root / "path"
+        path.write_bytes(b"test")
+        self.file_copy.side_effect = OSError("file clipboard unavailable")
+        note.window, note.editor = 123, voice_note.Editor(b"composer-1")
+        keyboard = voice_note.WindowsKeyboard.return_value
+        keyboard.held_modifiers.return_value = ()
+        keyboard.clipboard_free.return_value = True
+        for hwnd, identity, clip, expected in [
+            (124, note.editor, voice_note.reference(path), False),
+            (123, voice_note.Editor(b"composer-2"), voice_note.reference(path), False),
+            (123, None, voice_note.reference(path), False),
+            (123, note.editor, "other", False),
+            (123, note.editor, voice_note.reference(path), True),
+        ]:
+            with self.subTest(hwnd=hwnd, identity=identity, clip=clip), \
+                    mock.patch.object(voice_note, "editor_identity", return_value=identity), \
+                    mock.patch.object(voice_note.pyperclip, "paste", return_value=clip):
+                keyboard.user32.GetForegroundWindow.return_value = hwnd
+                keyboard.send_key.reset_mock()
+                self.assertEqual(note.deliver(path), expected)
+                self.assertEqual(keyboard.send_key.call_count, 4 if expected else 0)
+
+    def test_correct_during_recording_copies_text_and_never_pastes_file_or_text(self):
+        self.engine.client = engine.QaClient(["Grok werkt."])
+        self.engine.config.word_replacements = (("Grok", "Groq"),)
+        self.engine.config.remove_final_period = True
+        self.start()
+        with mock.patch.object(engine, "paste_clipboard") as paste:
+            self.engine.transcribe_voice()
+        self.assertEqual(self.engine.state, "idle")
+        self.assertEqual(self.states[-2:], ["processing", "voice_text_ready"])
+        self.file_copy.assert_not_called()
+        paste.assert_not_called()
+        self.copy.assert_called_once_with("Groq werkt ")
+        self.assertTrue(self.engine.last_voice_path.is_file())
+        self.assertFalse(self.engine.recordings.entries)
+
+    def test_after_stop_converts_original_without_replacing_attachment_or_creating_history(self):
+        self.engine.client = engine.QaClient(["Tekst van de opname"])
+        self.start()
+        self.engine.stop_recording()
+        path = self.engine.last_voice_path
+        original = path.read_bytes()
+        self.assertEqual(self.engine.client.audio.transcriptions.calls, 0)
+        self.engine.transcribe_voice()
+        self.assertEqual(self.engine.client.audio.transcriptions.calls, 1)
+        self.assertEqual(self.states[-1], "voice_text_ready")
+        self.copy.assert_called_once_with("Tekst van de opname ")
+        self.file_copy.assert_called_once_with(path)
+        self.assertEqual(path.read_bytes(), original)
+        self.assertFalse(self.engine.recordings.entries)
+
+    def test_cancel_never_revives_an_older_recording(self):
+        self.engine.client = engine.QaClient(["Old"])
+        self.start()
+        self.engine.stop_recording()
+        self.states.clear()
+        self.start()
+        self.engine.cancel_voice()
+        self.engine.transcribe_voice(recent_only=False)
+        self.assertEqual(self.states[-1], "voice_missing")
+        self.assertEqual(self.engine.client.audio.transcriptions.calls, 0)
+
+    def test_shortcut_expires_but_tray_still_works(self):
+        self.engine.client = engine.QaClient(["Later"])
+        self.start()
+        self.engine.stop_recording()
+        self.engine.last_voice_time -= engine.RECENT_VOICE_SECONDS + 1
+        self.engine.transcribe_voice()
+        self.assertEqual(self.states[-1], "voice_expired")
+        self.assertEqual(self.engine.client.audio.transcriptions.calls, 0)
+        self.engine.transcribe_voice(recent_only=False)
+        self.copy.assert_called_once_with("Later ")
+
+    def test_missing_or_changed_file_is_not_transcribed(self):
+        self.engine.client = engine.QaClient(["Old"])
+        self.start()
+        self.engine.stop_recording()
+        path = self.engine.last_voice_path
+        path.write_bytes(b"changed")
+        self.engine.transcribe_voice()
+        self.assertEqual(self.states[-1], "voice_missing")
+        path.unlink()
+        self.engine.transcribe_voice(recent_only=False)
+        self.assertEqual(self.engine.client.audio.transcriptions.calls, 0)
+        self.copy.assert_not_called()
+
+    def test_missing_key_and_failed_transcription_preserve_wav_for_retry(self):
+        self.start()
+        self.engine.transcribe_voice()
+        self.assertEqual(self.states[-1], "voice_key_missing")
+        self.engine.client = engine.QaClient(["failure"])
+        with mock.patch.object(self.engine, "transcribe", side_effect=RuntimeError("test")):
+            self.engine.transcribe_voice()
+        self.assertEqual(self.states[-1], "voice_text_failed")
+        self.assertTrue(self.engine.last_voice_path.is_file())
+        self.assertEqual(self.engine.state, "idle")
+        self.file_copy.assert_not_called()
+        self.copy.assert_not_called()
+
+    def test_double_click_and_dictation_in_progress_do_not_start_another_request(self):
+        self.engine.client = engine.QaClient(["Test"])
+        self.start()
+        self.engine.stop_recording()
+        busy = threading.Event()
+        resume = threading.Event()
+        def transcribe(*args):
+            busy.set()
+            resume.wait(3)
+            return "Ready"
+        with mock.patch.object(self.engine, "transcribe", side_effect=transcribe) as request:
+            self.engine.on_voice_text()
+            self.assertTrue(busy.wait(3))
+            self.engine.transcribe_voice()
+            request.assert_called_once()
+            self.done.clear()
+            resume.set()
+            deadline = time.monotonic() + 3
+            while self.engine.state != "idle":
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(.01)
+            self.engine.state = "recording"
+            self.engine.active_session = mock.Mock(voice=None)
+            self.engine.transcribe_voice()
+            request.assert_called_once()
+            self.assertEqual(self.engine.state, "recording")
+
+    def test_installed_config_used_only_for_explicit_conversion_and_not_saved(self):
+        config = Config(api_key="test-key", model="whisper-large-v3", language="nl", cleanup_enabled=False)
+        client = mock.Mock()
+        client.audio.transcriptions.create.return_value = mock.Mock(text="Hallo", segments=[])
+        self.engine.config = config
+        self.engine.client = client
+        with mock.patch.object(engine.config_store, "load_config") as read, \
+                mock.patch.object(engine, "voice_uploads", return_value=[("test.wav", b"RIFF")]), \
+                mock.patch.object(engine.config_store, "save_config") as save:
+            self.start()
+            self.engine.stop_recording()
+            read.assert_not_called()
+            self.engine.transcribe_voice()
+            read.assert_not_called()
+            save.assert_not_called()
+        kwargs = client.audio.transcriptions.create.call_args.kwargs
+        self.assertEqual(kwargs["model"], "whisper-large-v3")
+        self.assertEqual(kwargs["language"], "nl")
+        self.assertIs(self.engine.config, config)
+        self.assertIs(self.engine.client, client)
+        self.copy.assert_called_once_with("Hallo ")
+
+    def test_middle_chunk_failure_never_copies_partial_text(self):
+        self.engine.client = mock.Mock()
+        self.start()
+        self.engine.stop_recording()
+        with mock.patch.object(engine, "voice_uploads", return_value=[("a", b"1"), ("b", b"2")]), \
+                mock.patch.object(self.engine, "transcribe", side_effect=["part one", TimeoutError()]):
+            self.engine.transcribe_voice()
+        self.assertEqual(self.states[-1], "voice_text_failed")
+        self.copy.assert_not_called()
+        self.assertTrue(self.engine.last_voice_path.is_file())
+
+    def test_silence_never_calls_service(self):
+        self.engine.client = mock.Mock()
+        self.start()
+        with mock.patch.object(engine, "voice_uploads", return_value=iter(())):
+            self.engine.transcribe_voice()
+        self.assertEqual(self.states[-1], "voice_silent")
+        self.engine.client.audio.transcriptions.create.assert_not_called()
+        self.copy.assert_not_called()

@@ -150,6 +150,26 @@ class StatusBubbleTests(unittest.TestCase):
         self.assertFalse(self.bubble.isVisible())
         self.assertFalse(self.bubble.spinner_timer.isActive())
 
+    def test_voice_button_is_separate_from_stop_and_only_offered_for_voice(self):
+        requests = []
+        self.bubble.transcribe_button.clicked.connect(lambda: requests.append(True))
+        self.bubble.set_state("voice_recording")
+        button = self.bubble.transcribe_button
+        self.assertTrue(button.isVisible())
+        self.assertEqual(button.focusPolicy(), Qt.FocusPolicy.NoFocus)
+        self.assertLess(button.geometry().right(), self.bubble._pill_rect().right() - 40)
+        button.click()
+        self.assertFalse(self.clicks)
+        self.bubble.show_notice("Voice note copied", transcribe=True)
+        self.assertTrue(button.isVisible())
+        button.click()
+        self.assertEqual(len(requests), 2)
+        for state in ("recording", "processing", "idle"):
+            self.bubble.set_state(state)
+            self.assertTrue(button.isHidden())
+        self.bubble.show_notice("Text copied")
+        self.assertTrue(button.isHidden())
+
     def test_notice_hides_after_a_few_seconds(self):
         self.bubble.show_notice("Transcript too short")
         self.assertTrue(self.bubble.isVisible())
@@ -474,6 +494,8 @@ class TrayBehaviourTests(unittest.TestCase):
         tray.config = Config(shortcut="insert", language="nl")
         tray.engine.update_config = mock.Mock()
         tray.hotkeys = mock.Mock()
+        tray.voice_hotkeys = mock.Mock()
+        tray.voice_text_hotkeys = mock.Mock()
         tray.hotkeys.set_hotkey.side_effect = [app.HotkeyError("bezet"), None]
         saved = []
         with mock.patch.object(app, "save_config", side_effect=lambda config: saved.append(config)), \

@@ -176,3 +176,42 @@ def response_is_silence(segments: object) -> bool:
         if not (probability > 0.6 and log_probability <= -1.0):
             return False
     return True
+
+
+def voice_uploads(path: Path):
+    """Use normal dictation for short notes. Bound long uploads to ten minutes.
+
+    VoiceWriter always produces 16 kHz mono PCM. Prefer a speech gap near
+    the boundary and skip silent parts. Never send a partial result as final.
+    """
+    if path.stat().st_size <= 600 * 32_000 + 44:
+        upload = speech_upload(path)
+        if upload is not None:
+            yield upload
+        return
+
+    regions, total, rate = speech_regions(path)
+    if not regions:
+        return
+    limit = 600 * rate
+    end = upload_frames(regions, total, rate)
+    with wave.open(str(path), "rb") as wav:
+        if (rate, wav.getnchannels(), wav.getsampwidth()) != (16000, 1, 2):
+            raise ValueError("Unexpected voice note format")
+        start = 0
+        while start < end:
+            stop = min(start + limit, end)
+            if stop < end:
+                gaps = ((left[1] + right[0]) // 2 for left, right in zip(regions, regions[1:]))
+                stop = max((gap for gap in gaps if stop - 60 * rate < gap <= stop), default=stop)
+            if any(begin < stop and finish > start for begin, finish in regions):
+                wav.setpos(start)
+                samples = wav.readframes(stop - start)
+                if len(samples) != (stop - start) * 2:
+                    raise ValueError("Incomplete recording")
+                buffer = io.BytesIO()
+                with wave.open(buffer, "wb") as part:
+                    part.setparams((1, 2, rate, 0, "NONE", "not compressed"))
+                    part.writeframes(samples)
+                yield (path.name, buffer.getvalue())
+            start = stop

@@ -168,3 +168,27 @@ class SilenceMetadataTests(unittest.TestCase):
                          [{"no_speech_prob": "0.95", "avg_logprob": -1.5}]):
             with self.subTest(segments=segments):
                 self.assertFalse(response_is_silence(segments))
+
+
+class VoiceUploadTests(unittest.TestCase):
+    def test_long_note_splits_on_pause_and_keeps_all_pcm_in_order(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "long.wav"
+            samples = np.arange(602 * 16000, dtype="<i2")
+            with wave.open(str(path), "wb") as wav:
+                wav.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+                wav.writeframes(samples.tobytes())
+            regions = [(0, 580 * 16000), (582 * 16000, samples.size)]
+            with patch.object(speech_detection, "speech_regions", return_value=(regions, samples.size, 16000)):
+                chunks = list(speech_detection.voice_uploads(path))
+            self.assertEqual(len(chunks), 2)
+            offset = 0
+            for (name, data), seconds in zip(chunks, (581, 21)):
+                self.assertEqual(name, path.name)
+                with wave.open(io.BytesIO(data), "rb") as wav:
+                    self.assertEqual(wav.getnframes(), 16000 * seconds)
+                    self.assertEqual(wav.readframes(wav.getnframes()),
+                                     samples[offset:offset + 16000 * seconds].tobytes())
+                    offset += wav.getnframes()
+            self.assertEqual(offset, samples.size)

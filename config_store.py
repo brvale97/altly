@@ -20,7 +20,7 @@ import keyring
 from dictation_core import normalize_custom_words, normalize_word_replacements
 from text_cleanup import DEFAULT_CLEANUP_MODEL, normalize_cleanup_prompt
 
-APP_VERSION = "0.2.9"
+APP_VERSION = "0.2.11"
 APP_NAME = "Groq Insert Dictation"
 APP_SLUG = "GroqInsertDictation"
 GITHUB_REPO = "brvale97/groq-windows"
@@ -89,6 +89,8 @@ class Config:
     custom_words: tuple[str, ...] = ()
     word_replacements: tuple[tuple[str, str], ...] = ()
     shortcut: str = "insert"
+    voice_shortcut: str = "alt+x"
+    voice_text_shortcut: str = "alt+shift+x"
     # Microphones in order of preference: "wasapi:<name>", or "" for
     # Windows default (whatever Windows uses). Never empty.
     input_devices: tuple[str, ...] = ("",)
@@ -210,6 +212,8 @@ def load_config() -> Config:
         custom_words=normalize_custom_words(raw_custom_words, strict=False),
         word_replacements=normalize_word_replacements(raw_word_replacements, strict=False),
         shortcut=str(data.get("shortcut") or env.get("DICTATION_SHORTCUT") or "insert"),
+        voice_shortcut=str(data.get("voice_shortcut", "alt+x") or ""),
+        voice_text_shortcut=str(data.get("voice_text_shortcut", "alt+shift+x") or ""),
         input_devices=stored_input_devices(data, env),
         sample_rate=positive_int(data.get("sample_rate") or env.get("DICTATION_SAMPLE_RATE"), 16_000),
         channels=positive_int(data.get("channels") or env.get("DICTATION_CHANNELS"), 1),
@@ -242,6 +246,10 @@ def save_config(config: Config, *, allow_keyring_mutation: bool | None = None) -
         allow_keyring_mutation = config.keyring_read_succeeded
     data = {}
     for key, value in asdict(config).items():
+        # Keep settings written by earlier versions byte-identical on startup.
+        if (key == "voice_shortcut" and value == "alt+x") or (
+                key == "voice_text_shortcut" and value == "alt+shift+x"):
+            continue
         if key == "input_devices":
             data["input_device"] = value[0] if value else ""
         data[key] = value

@@ -745,6 +745,27 @@ class SettingsWindow(QWidget):
         shortcut_card.body.addLayout(row)
         self.shortcut_hint = label(SHORTCUT_TIP, "hint", wrap=True)
         shortcut_card.body.addWidget(self.shortcut_hint)
+        shortcut_card.body.addWidget(label("T3 voice note", "hint"))
+        self.voice_shortcut = QLineEdit(config.voice_shortcut)
+        self.voice_shortcut.setPlaceholderText("Disabled")
+        self.voice_shortcut.setAccessibleName("Voice note shortcut")
+        self.voice_shortcut.textEdited.connect(lambda _text: self.mark_dirty())
+        shortcut_card.body.addWidget(self.voice_shortcut)
+        shortcut_card.body.addWidget(label(
+            "Press once to start, again to stop. Right-click the recorder to discard. "
+            "Press the dictation shortcut during a voice note to transcribe it instead. "
+            "Otherwise, this pastes a WAV in T3 Code. T3 can upload it before you send. "
+            "Over 50 MiB of audio, the app pastes a path instead.",
+            "hint", wrap=True))
+        shortcut_card.body.addWidget(label("Transcribe voice note with Groq", "hint"))
+        self.voice_text_shortcut = QLineEdit(config.voice_text_shortcut)
+        self.voice_text_shortcut.setPlaceholderText("Disabled")
+        self.voice_text_shortcut.setAccessibleName("Transcribe voice note shortcut")
+        self.voice_text_shortcut.textEdited.connect(lambda _text: self.mark_dirty())
+        shortcut_card.body.addWidget(self.voice_text_shortcut)
+        shortcut_card.body.addWidget(label(
+            "During a voice note or within two minutes of stopping, send it to Groq for dictation. "
+            "The text is copied. Press Ctrl+V to paste it.", "hint", wrap=True))
         page.addWidget(shortcut_card)
 
         mic_card = Card(
@@ -1724,6 +1745,16 @@ class SettingsWindow(QWidget):
     def build_config(self):
         normalized_shortcut = normalize_hotkey_text(self.shortcut_entry.text()) or "insert"
         validate_hotkey(normalized_shortcut)
+        voice = normalize_hotkey_text(self.voice_shortcut.text())
+        if voice and validate_hotkey(voice) == validate_hotkey(normalized_shortcut):
+            raise ValueError("Choose different shortcuts for dictation and voice notes.")
+        voice_text = normalize_hotkey_text(self.voice_text_shortcut.text())
+        if voice_text:
+            parsed = validate_hotkey(voice_text)
+            if not parsed.modifiers:
+                raise ValueError("Use a modifier such as Alt for voice transcription.")
+            if voice_text in (normalized_shortcut, voice):
+                raise ValueError("Choose a separate shortcut for voice transcription.")
         normalized_words = normalize_custom_words(self.custom_words)
         normalized_replacements = normalize_word_replacements(self.word_replacements)
         prompt = self.prompt_value()
@@ -1738,6 +1769,8 @@ class SettingsWindow(QWidget):
             custom_words=normalized_words,
             word_replacements=normalized_replacements,
             shortcut=normalized_shortcut,
+            voice_shortcut=voice,
+            voice_text_shortcut=voice_text,
             input_devices=tuple(self.device_priority),
             paste_after_transcription=self.paste_switch.isChecked(),
             remove_final_period=self.remove_period_switch.isChecked(),
@@ -1770,7 +1803,9 @@ class SettingsWindow(QWidget):
             # Everything except the shortcut was stored. Re-baseline on what is
             # now on disk, so closing does not offer to discard saved changes.
             self.original = self.controller.config
-            self.dirty = normalize_hotkey_text(self.shortcut_entry.text()) != self.original.shortcut
+            self.dirty = (normalize_hotkey_text(self.shortcut_entry.text()) != self.original.shortcut
+                          or normalize_hotkey_text(self.voice_shortcut.text()) != self.original.voice_shortcut
+                          or normalize_hotkey_text(self.voice_text_shortcut.text()) != self.original.voice_text_shortcut)
             if self.dirty:
                 self.set_status("Only the shortcut was not saved.", dirty_style=True)
             else:

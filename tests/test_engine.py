@@ -174,7 +174,7 @@ class EngineTests(unittest.TestCase):
         stream = mock.Mock()
         dictation.state = "recording"
         dictation.stream = stream
-        dictation.active_session = mock.Mock()
+        dictation.active_session = mock.Mock(voice=None)
         dictation.active_selectors = (f"wasapi:{self.SOUNDCORE}", "wasapi:TONOR")
         dictation.active_input = (
             engine.InputChoice(3, self.SOUNDCORE, 1, True) if priority == 1

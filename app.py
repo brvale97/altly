@@ -194,6 +194,14 @@ class StatusBubble(QWidget):
                          | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.WindowDoesNotAcceptFocus
                          | Qt.WindowType.NoDropShadowWindowHint)
         self.on_click = on_click
+        self.on_cancel = None
+        self.transcribe_button = QPushButton("Transcribe", self)
+        self.transcribe_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.transcribe_button.setToolTip("Send this voice note to Groq and copy the text")
+        self.transcribe_button.setAccessibleName("Transcribe voice note with Groq")
+        self.transcribe_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.transcribe_button.hide()
+        self.voice = False
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -240,6 +248,23 @@ class StatusBubble(QWidget):
         self.pill_size = QSize(width, height)
         self.fit_window()
 
+    def offer_transcription(self, enabled: bool) -> None:
+        button = self.transcribe_button
+        if enabled:
+            theme = current_theme()
+            button.setStyleSheet(
+                f"QPushButton {{background: {theme.accent_soft}; color: {theme.accent_text}; "
+                "font: 600 10pt 'Segoe UI'; border: none; border-radius: 15px; padding: 0; min-height: 0;}"
+                f"QPushButton:hover {{background: {theme.accent}; color: {theme.on_accent};}}"
+                f"QPushButton:pressed {{background: {theme.accent_pressed}; color: {theme.on_accent};}}"
+            )
+            button.ensurePolished()
+            button.setFixedSize(button.fontMetrics().horizontalAdvance(button.text()) + 26, 30)
+        button.setVisible(enabled)
+
+    def transcription_width(self) -> int:
+        return 0 if self.transcribe_button.isHidden() else self.transcribe_button.width() + 8
+
     def fit_window(self) -> None:
         width, height = self.pill_size.width(), self.pill_size.height()
         if self.input_notice_visible:
@@ -247,6 +272,11 @@ class StatusBubble(QWidget):
             width = max(width, card.width())
             height += card.height() + INPUT_NOTICE_GAP
         self.setFixedSize(width + 2 * BUBBLE_MARGIN, height + 2 * BUBBLE_MARGIN)
+        if self.transcription_width():
+            pill = self._pill_rect()
+            gap = 48 if self.state == "recording" else 10
+            self.transcribe_button.move(round(pill.right() - gap - self.transcribe_button.width()),
+                                        round(pill.center().y() - 15))
 
     def position(self) -> None:
         screen = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
@@ -298,6 +328,9 @@ class StatusBubble(QWidget):
         self.update()
 
     def set_state(self, state: str, schedule_hide: bool = True) -> None:
+        self.offer_transcription(state == "voice_recording")
+        self.voice = state in {"voice_recording", "voice_saving"}
+        state = {"voice_recording": "recording", "voice_saving": "processing"}.get(state, state)
         self.state = state
         self.stop_animations()
         self.opens_microphone_settings = False
@@ -309,6 +342,8 @@ class StatusBubble(QWidget):
         else:
             self.input_notice_timer.stop()
         titles = {"idle": "Ready", "recording": "Recording", "processing": "Transcribing"}
+        if self.voice:
+            titles.update(recording="Voice note", processing="Saving WAV")
         self.setWindowTitle(f"{APP_NAME} - {titles.get(state, titles['idle'])}")
         if state == "idle":
             if schedule_hide:
@@ -326,9 +361,11 @@ class StatusBubble(QWidget):
     def show_notice(
         self, message: str, detail: str = "", *, glyph: str = "warning",
         visible_ms: int = NOTICE_VISIBLE_MS, opens_microphone_settings: bool = False,
+        transcribe: bool = False,
     ) -> None:
         self.stop_animations()
         self.state = "notice"
+        self.offer_transcription(transcribe)
         self.message = message
         self.notice_detail = detail
         self.notice_glyph = glyph
@@ -343,7 +380,7 @@ class StatusBubble(QWidget):
             detail_metrics = QFontMetrics(self._font(9))
             width = max(width, 58 + detail_metrics.horizontalAdvance(detail) + 22)
             height = max(height, 24 + title_metrics.height() + 2 + detail_metrics.height())
-        self.resize_pill(max(200, width), height)
+        self.resize_pill(max(200, width) + self.transcription_width(), height)
         self.setWindowTitle(f"{APP_NAME} - {message}")
         self.show_bubble()
         self.update()
@@ -368,6 +405,8 @@ class StatusBubble(QWidget):
         timer_width = max(metrics.horizontalAdvance(f"{digit * minute_digits}:{digit * 2}")
                           for digit in "0123456789")
         width = 20 + self.badge_width() + WAVE_BAR_COUNT * 5 + 8 + timer_width + self.TIMER_STOP_GAP + 30 + 10
+        if self.voice:
+            width += metrics.horizontalAdvance("Voice note") + 12 + self.transcription_width()
         if self.pill_size.width() != width:
             self.resize_pill(width, 48)
             if self.isVisible():
@@ -388,6 +427,10 @@ class StatusBubble(QWidget):
     # -- input ---------------------------------------------------------------
 
     def mousePressEvent(self, event) -> None:
+        if (event.button() == Qt.MouseButton.RightButton and self.state == "recording"
+                and self.voice and self.on_cancel):
+            self.on_cancel()
+            return
         if event.button() != Qt.MouseButton.LeftButton:
             return
         if self.input_notice_visible and not self._pill_rect().contains(event.position()):
@@ -529,6 +572,13 @@ class StatusBubble(QWidget):
                 painter, QRectF(pill.left() + 14, middle - 10, 20, 20), self.notice_tone(theme, card=False), 8.5,
             )
             left += RECORDING_BADGE_WIDTH
+        if self.voice:
+            painter.setFont(self._font(10.5, QFont.Weight.DemiBold))
+            painter.setPen(text_color)
+            width = painter.fontMetrics().horizontalAdvance("Voice note")
+            painter.drawText(QRectF(left, pill.top(), width + 4, pill.height()),
+                             Qt.AlignmentFlag.AlignVCenter, "Voice note")
+            left += width + 12
         red = QColor(RECORD_RED)
         for index, height in enumerate(self.bar_heights()):
             color = QColor(red)
@@ -540,7 +590,7 @@ class StatusBubble(QWidget):
         painter.setPen(text_color)
         painter.setFont(self._font(10.5, QFont.Weight.DemiBold))
         timer_left = left + WAVE_BAR_COUNT * 5 + 8
-        timer_width = pill.right() - 40 - self.TIMER_STOP_GAP - timer_left
+        timer_width = pill.right() - 40 - self.TIMER_STOP_GAP - timer_left - self.transcription_width()
         painter.drawText(QRectF(timer_left, pill.top(), timer_width, pill.height()),
                          Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, self.elapsed_label())
         stop = QRectF(pill.right() - 40, middle - 15, 30, 30)
@@ -570,12 +620,12 @@ class StatusBubble(QWidget):
         painter.setPen(text_color)
         painter.setFont(self._font(10, QFont.Weight.DemiBold))
         painter.drawText(QRectF(ring.right() + 12, pill.top(), pill.width(), pill.height()),
-                         Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, "Transcribing")
+                         Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, "Saving WAV" if self.voice else "Transcribing")
 
     def _paint_notice(self, painter: QPainter, pill: QRectF, theme) -> None:
         middle = pill.center().y()
         badge = QRectF(pill.left() + 14, middle - 13, 26, 26)
-        tone = QColor(theme.danger)
+        tone = QColor(theme.accent_text if self.notice_glyph == "copy" else theme.danger)
         soft = QColor(tone)
         soft.setAlpha(36)
         painter.setPen(Qt.PenStyle.NoPen)
@@ -791,6 +841,10 @@ class TrayApp:
             self.bubble.audio_level_provider = self.engine.get_audio_level
             self.microphone_test: MicrophoneTest | None = None
             self.hotkeys = HotkeyListener(self.engine.on_shortcut)
+            self.voice_hotkeys = HotkeyListener(self.engine.on_voice_shortcut)
+            self.voice_text_hotkeys = HotkeyListener(self.engine.on_voice_text)
+            self.bubble.transcribe_button.clicked.connect(lambda: self.engine.on_voice_text())
+            self.bubble.on_cancel = lambda: threading.Thread(target=self.engine.cancel_voice, daemon=True).start()
             self.hotkey_error: str | None = None
             self.settings_window: SettingsWindow | None = None
             self.update_window: UpdateDialog | None = None
@@ -798,7 +852,14 @@ class TrayApp:
             self.tray.setToolTip(f"{APP_NAME} v{APP_VERSION}")
             self.tray.activated.connect(self.on_tray_activated)
             self.menu = QMenu()
+            self.menu.addAction("Voice note · Start / stop", self.engine.on_voice_shortcut)
+            self.transcribe_action = self.menu.addAction(
+                "Transcribe last voice note with Groq", lambda: self.engine.on_voice_text(recent_only=False),
+            )
+            self.menu.aboutToShow.connect(self.update_voice_action)
             for text, action in (
+                ("Copy last voice note as path", self.copy_last_voice_path),
+                ("Open voice notes", self.open_voice_notes),
                 ("Settings", self.open_settings),
                 ("History", lambda: self.open_settings("history")),
                 (None, None),
@@ -822,8 +883,43 @@ class TrayApp:
     def set_status(self, text: str) -> None:
         self.tray.setToolTip(f"{APP_NAME} - {text[:80]}")
 
+    def update_voice_action(self) -> None:
+        path = self.engine.last_voice_path
+        stamp = ""
+        if path:
+            try:
+                stamp = time.strftime(" · %H:%M", time.localtime(path.stat().st_mtime))
+            except OSError:
+                pass
+        self.transcribe_action.setText("Transcribe last voice note with Groq" + stamp)
+        self.transcribe_action.setEnabled(self.engine.state == "idle" and bool(stamp))
+
     def set_engine_state(self, state: str) -> None:
-        if state == "too_short":
+        if state == "voice_copied":
+            shortcut = self.config.voice_text_shortcut if not self.hotkey_error else ""
+            hint = f"Groq · {shortcut.title()}" if shortcut else "Convert to text with Groq"
+            self.bubble.show_notice("Voice note copied", hint, glyph="copy", transcribe=True, visible_ms=8000)
+        elif state == "voice_text_ready":
+            self.bubble.show_notice("Text copied", "Press Ctrl+V to paste.", glyph="copy")
+        elif state == "voice_missing":
+            self.bubble.show_notice("No voice note available", "Start a new voice note first.")
+        elif state == "voice_expired":
+            self.bubble.show_notice("No recent voice note", "Use Transcribe last voice note in the tray.")
+        elif state == "voice_key_missing":
+            self.bubble.show_notice("Groq key unavailable", "Check your regular Groq dictation settings.")
+        elif state == "voice_silent":
+            self.bubble.show_notice("No speech detected", "Your voice note is still saved.")
+        elif state == "voice_text_failed":
+            self.bubble.show_notice("Could not transcribe", "WAV saved. Retry from the tray.", visible_ms=6000)
+        elif state == "voice_interrupted":
+            self.bubble.show_notice("Recording interrupted", "Saved the captured audio. Paste with Ctrl+V.")
+        elif state == "voice_saved":
+            self.bubble.show_notice("Voice note saved", "Use the tray menu to copy its path or open the WAV.")
+        elif state == "voice_failed":
+            self.bubble.show_notice("Could not save voice note", "Check the microphone and available disk space.")
+        elif state == "voice_cancelled":
+            self.bubble.show_notice("Voice note discarded")
+        elif state == "too_short":
             self.bubble.show_notice("Transcript too short")
         elif state == "no_speech":
             self.bubble.show_notice("No speech detected")
@@ -840,7 +936,7 @@ class TrayApp:
                 glyph="mic-off", visible_ms=NO_MICROPHONE_VISIBLE_MS, opens_microphone_settings=True,
             )
         else:
-            if state == "recording":
+            if state in {"recording", "voice_recording"}:
                 self.player.stop()  # Never mix playback into a dictation.
             self.bubble.set_state(state)
         self._refresh_history_view()
@@ -854,7 +950,10 @@ class TrayApp:
         """The floating bubble stops a running recording; otherwise it opens settings."""
         state = self.engine.state
         if state == "recording":
-            self.engine.on_shortcut()
+            if self.bubble.voice is True:
+                self.engine.on_voice_shortcut()
+            else:
+                self.engine.on_shortcut()
         elif state == "idle":
             if self.bubble.opens_microphone_settings:
                 self.open_settings("dictate")
@@ -870,13 +969,35 @@ class TrayApp:
         for widget in self.qt.topLevelWidgets():
             widget.update()
 
+    def copy_last_voice_path(self) -> None:
+        from voice_note import reference
+        path = self.engine.last_voice_path
+        if not path or not path.is_file():
+            self.bubble.show_notice("No recent voice note", "Record a voice note first.")
+            return
+        try:
+            pyperclip.copy(reference(path))
+        except Exception:
+            self.bubble.show_notice("Clipboard unavailable", "Try copying the path again.")
+            return
+        self.bubble.show_notice("Voice note path copied", "Paste with Ctrl+V in T3 Code.", glyph="copy")
+
+    def open_voice_notes(self) -> None:
+        directory = config_store.APP_DIR / "voice-notes"
+        directory.mkdir(parents=True, exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(directory)))
+
     def install_hotkey(self) -> None:
         self.hotkeys.set_hotkey(self.config.shortcut)
+        self.voice_hotkeys.set_hotkey(self.config.voice_shortcut or None)
+        self.voice_text_hotkeys.set_hotkey(self.config.voice_text_shortcut or None)
         self.hotkey_error = None
 
     def remove_hotkey(self) -> None:
         try:
             self.hotkeys.clear()
+            self.voice_hotkeys.clear()
+            self.voice_text_hotkeys.clear()
         except Exception as exc:
             logging.warning("Could not release hotkey: %s", exc)
 
@@ -971,7 +1092,11 @@ class TrayApp:
             self.install_hotkey()
         except HotkeyError:
             # Keep everything else, but fall back to the shortcut that worked.
-            self.config = dataclasses.replace(new_config, shortcut=previous.shortcut)
+            self.config = dataclasses.replace(
+                new_config, shortcut=previous.shortcut, voice_shortcut=previous.voice_shortcut,
+                voice_text_shortcut=previous.voice_text_shortcut,
+            )
+            self.engine.update_config(self.config)
             save_config(self.config)
             try:
                 self.install_hotkey()
@@ -1044,6 +1169,9 @@ class TrayApp:
                 self.hotkey_error = str(exc)
                 logging.warning("Hotkey unavailable at startup: %s", exc)
             self.tray.show()
+            if self.config.voice_shortcut:
+                from voice_note import warm_up_editor
+                warm_up_editor()
             self.startup_timer.start()
         except Exception:
             self._cleanup_failed_startup()
@@ -1173,6 +1301,8 @@ class TrayApp:
         # exit silently) and registers the same global shortcut.
         self.remove_hotkey()
         self.hotkeys.stop()
+        self.voice_hotkeys.stop()
+        self.voice_text_hotkeys.stop()
         release_single_instance_lock()
         try:
             if getattr(sys, "frozen", False):
@@ -1200,6 +1330,8 @@ class TrayApp:
             self.settings_window.dirty = False
             self.settings_window.close()
         self.hotkeys.stop()
+        self.voice_hotkeys.stop()
+        self.voice_text_hotkeys.stop()
         self.stop_microphone_test()
         self.player.release()
         self.engine.shutdown()

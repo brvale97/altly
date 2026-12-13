@@ -138,7 +138,7 @@ class ShortcutReliabilityContractTests(unittest.TestCase):
 
     def test_shortcut_handler_never_blocks_the_reporting_thread(self) -> None:
         start = ENGINE_SOURCE.index("    def on_shortcut(self) -> None:")
-        end = ENGINE_SOURCE.index("    def toggle_recording(self) -> None:")
+        end = ENGINE_SOURCE.index("    def toggle_recording(")
         self.assertIn("threading.Thread(target=self.toggle_recording", ENGINE_SOURCE[start:end])
 
     def test_bubble_click_stops_a_running_recording(self) -> None:

@@ -132,7 +132,7 @@ class ListenerTests(unittest.TestCase):
             try:
                 hotkey = listener.set_hotkey("ctrl+alt+shift+f24")
             except HotkeyError as exc:
-                if "interactieve Windows-sessie" in str(exc):
+                if "not running in an interactive Windows session" in str(exc):
                     self.skipTest("RegisterHotKey needs an interactive desktop (not available over SSH)")
                 raise
             self.assertEqual(str(hotkey), "ctrl+alt+shift+f24")

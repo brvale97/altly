@@ -398,3 +398,61 @@ mutex, never autostarts), so they can run next to an installed copy.
 `packaging/desktop-e2e-apps.ps1` repeats the paste check in Word, Edge and
 Chrome (new document closed without saving, throwaway browser profiles). On
 2026-10-07 all of these passed on AMD main; Teams was not available to test.
+
+## T3 voice notes
+
+Focus the message box in T3 Code, press Alt+X to start, then press Alt+X again
+or click the recording indicator to stop. Right-click the indicator to discard.
+Change the voice shortcut in Settings under Dictate, or clear it to disable
+the shortcut. The tray menu can also start a voice note.
+
+The app saves a mono 16 kHz PCM WAV in the app data folder under
+`voice-notes`. Use **Open voice notes** in the tray to manage these files.
+They stay on this PC until you remove them. They are separate from transcription
+history. Normal Alt+X recording and delivery use no Groq key, transcription,
+silence removal or AI cleanup.
+
+On Windows the clipboard receives a single file, like Copy in Explorer.
+T3 can upload the WAV as soon as it enters a draft, before you send. The app
+never sends a message. The local clipboard remains available for another paste.
+The app flags the file to exclude it from Windows history and cloud sync.
+
+Groq checks the closed WAV's byte count together with WAVs visible as file
+chips inside the focused T3 editor. If the total exceeds 50 MiB, a visible WAV
+has an unknown size, or Windows file copy fails, it pastes a computer name
+and path. The path route requires an agent with access to that PC. Keep the
+PC reachable until the transfer finishes. **Copy last voice note as path** in
+the tray gives you the path for the latest recording in this app session.
+
+Automatic paste checks the foreground T3 window, the focused editor identity,
+its message label, visible WAVs, clipboard and absence of a selection. Check
+the conversation, model and attachment before sending. If focus changes, use
+Ctrl+V in the intended editor. Windows desktop lock, an unavailable microphone
+or a one-hour safety stop can end a voice note early. Check interrupted audio.
+
+### Turn a voice note into text
+
+If you meant to dictate, press your regular dictation shortcut (for example
+**Alt+Z**) while recording with **Alt+X**. This stops the recording and
+transcribes it from the beginning with Groq. With automatic paste enabled,
+the app pastes only the text in the original window. If focus changed, look
+for **Text copied** and paste manually. The app never presses Enter.
+
+For clipboard-only conversion, press **Alt+Shift+X** or click **Transcribe**
+during recording. You can also click **Transcribe** on the "Voice note copied" notice
+for eight seconds, or use the shortcut for two minutes after stopping. Later,
+use **Transcribe last voice note with Groq** in the tray. This works for the
+most recent note in the current session until you start another voice note.
+You can change or disable the conversion shortcut in Settings.
+
+Wait for **Text copied**, then press **Ctrl+V** in the intended chat. Conversion
+keeps the original WAV. Remove any existing attachment or path from the draft
+yourself if you only want text. A failed conversion leaves the WAV available
+for another try from the tray.
+
+Only an explicit conversion requests transcription. It uses the dictation
+model, vocabulary and optional AI cleanup from your regular settings.
+If you used the separate Voice test preview, quit it before starting this
+version so the installed app can register both shortcuts.
+For long recordings the app sends up to ten minutes at a time, preferring
+pauses for the split. It copies text only after all parts succeed.
