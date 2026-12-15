@@ -6,7 +6,7 @@ import os
 
 from PySide6.QtCore import QObject, QPoint, QRect, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QCursor, QPainter, QPen
-from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QMenu, QPushButton, QWidget
+from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout, QLabel, QMenu, QPushButton, QWidget
 
 from video_style import font, glyph, surface
 from winrt.windows.graphics.capture.interop import create_for_window, create_for_monitor
@@ -126,71 +126,220 @@ class Toolbar(QWidget):
         self.picker = layer.picker
         self.setCursor(Qt.CursorShape.ArrowCursor)
         self.setStyleSheet("""
-            QPushButton, QLabel {font:600 13px 'Segoe UI'; color:#eef0f6; background:transparent}
-            QPushButton {border:none; border-radius:10px; height:36px}
-            QPushButton:hover {background:#393d46}
-            QPushButton:checked {background:#93eed6;color:#102f29}
-            QPushButton#system {background:#393d46}
-            QPushButton#system:checked {background:#24483f;color:#a6f5dc}
-            QPushButton#system:hover {border:1px solid #90edcf}
-            QPushButton#screen:checked {background:#ffcb83;color:#372512}
-            QPushButton#window {border-top-right-radius:0;border-bottom-right-radius:0}
-            QPushButton#down {border-top-left-radius:0;border-bottom-left-radius:0}
-            QLabel {color:#b4bdcc}
+            QPushButton {
+                font: 600 13px 'Segoe UI';
+                color: #9ca5b5;
+                background: transparent;
+                border: 1px solid transparent;
+                border-radius: 9px;
+                height: 32px;
+                padding: 0 10px;
+            }
+            QPushButton:hover {
+                background: rgba(255, 255, 255, 0.07);
+                color: #eef2f8;
+            }
+            QFrame#windowGroup {
+                background: transparent;
+                border: 1px solid transparent;
+                border-radius: 9px;
+            }
+            QFrame#windowGroup[active="true"] {
+                background: #303642;
+                border: 1px solid rgba(255, 255, 255, 0.11);
+            }
+            QPushButton#window, QPushButton#down {
+                border: none;
+                background: transparent;
+                height: 30px;
+                padding: 0;
+            }
+            QPushButton#window {
+                border-radius: 8px;
+                border-top-right-radius: 0;
+                border-bottom-right-radius: 0;
+                padding: 0 7px 0 9px;
+            }
+            QPushButton#down {
+                border-radius: 8px;
+                border-top-left-radius: 0;
+                border-bottom-left-radius: 0;
+            }
+            QPushButton#window:checked, QPushButton#down:checked {
+                color: #f4f7fc;
+            }
+            QPushButton#window:hover, QPushButton#down:hover {
+                background: rgba(255, 255, 255, 0.08);
+            }
+            QFrame#splitLine {
+                background: transparent;
+            }
+            QFrame#splitLine[active="true"] {
+                background: rgba(255, 255, 255, 0.11);
+            }
+            QPushButton#screen {
+                padding: 0 10px;
+            }
+            QPushButton#screen:checked {
+                background: #303642;
+                border: 1px solid rgba(255, 255, 255, 0.11);
+                color: #f4f7fc;
+            }
+            QPushButton#screen:checked:hover {
+                background: #373e4c;
+            }
+            QFrame#divider {
+                background: rgba(255, 255, 255, 0.09);
+            }
+            QLabel#mic {
+                background: transparent;
+            }
+            QPushButton#system {
+                padding: 0;
+                background: rgba(255, 255, 255, 0.03);
+                border: 1px solid rgba(255, 255, 255, 0.07);
+            }
+            QPushButton#system:hover {
+                background: rgba(255, 255, 255, 0.09);
+                border: 1px solid rgba(255, 255, 255, 0.17);
+            }
+            QPushButton#system:checked {
+                background: #223a34;
+                border: 1px solid #376458;
+            }
+            QPushButton#system:checked:hover {
+                background: #29463f;
+                border: 1px solid #4e8c7b;
+            }
+            QPushButton#close {
+                padding: 0;
+                border: none;
+            }
+            QPushButton#close:hover {
+                background: rgba(255, 255, 255, 0.08);
+            }
         """)
         box = QHBoxLayout(self)
-        box.setContentsMargins(17, 17, 17, 17)
+        box.setContentsMargins(16, 16, 16, 16)
         box.setSpacing(0)
 
-        def button(name, text, size, tip, action):
-            b = QPushButton(glyph(name), text)
+        def make_button(name, text, width, height, icon_px, tip, action, parent=self):
+            b = QPushButton(glyph(name), text, parent)
             b.setObjectName(name)
-            b.setFixedSize(size, 36)
-            b.setIconSize(QSize(18, 18))
+            b.setFixedSize(width, height)
+            b.setIconSize(QSize(icon_px, icon_px))
             b.setToolTip(tip)
             b.setAccessibleName(tip)
             b.setCursor(Qt.CursorShape.PointingHandCursor)
             b.clicked.connect(lambda: action())
-            box.addWidget(b)
             return b
 
-        self.window_button = button("window", " Window", 102, "Click a window to record it",
-                                    lambda: self.picker.set_mode(False))
-        self.down = button("down", "", 30, "Choose another open window", self.show_list)
+        def divider():
+            line = QFrame(self)
+            line.setObjectName("divider")
+            line.setFixedSize(1, 14)
+            return line
+
+        self.window_group = QFrame(self)
+        self.window_group.setObjectName("windowGroup")
+        self.window_group.setFixedHeight(32)
+        group_layout = QHBoxLayout(self.window_group)
+        group_layout.setContentsMargins(0, 0, 0, 0)
+        group_layout.setSpacing(0)
+
+        self.window_button = make_button(
+            "window", " Window", 88, 30, 15, "Click a window to record",
+            lambda: self.picker.set_mode(False), self.window_group,
+        )
+        self.window_button.setAccessibleName("Window")
+        self.split_line = QFrame(self.window_group)
+        self.split_line.setObjectName("splitLine")
+        self.split_line.setFixedSize(1, 14)
+        self.down = make_button(
+            "down", "", 24, 30, 12, "Choose another open window",
+            self.show_list, self.window_group,
+        )
+        self.down.setAccessibleName("Choose another open window")
+        group_layout.addWidget(self.window_button)
+        group_layout.addWidget(self.split_line, 0, Qt.AlignmentFlag.AlignVCenter)
+        group_layout.addWidget(self.down)
+        box.addWidget(self.window_group)
+
         box.addSpacing(4)
-        self.screen_button = button("screen", " Screen", 101, "Choose an entire display",
-                                    lambda: self.picker.set_mode(True))
+        self.screen_button = make_button(
+            "screen", " Screen", 86, 32, 15, "Choose an entire display",
+            lambda: self.picker.set_mode(True),
+        )
+        self.screen_button.setAccessibleName("Screen")
+        box.addWidget(self.screen_button)
+
         for b in (self.window_button, self.down, self.screen_button):
             b.setCheckable(True)
-        box.addSpacing(14)
-        mic = QLabel()
-        mic.setPixmap(glyph("mic", "#90edcf").pixmap(17, 17))
-        box.addWidget(mic)
+
+        box.addSpacing(8)
+        box.addWidget(divider(), 0, Qt.AlignmentFlag.AlignVCenter)
+        box.addSpacing(7)
+
+        self.mic_indicator = QLabel(self)
+        self.mic_indicator.setObjectName("mic")
+        self.mic_indicator.setFixedSize(24, 32)
+        self.mic_indicator.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.mic_indicator.setPixmap(glyph("mic", "#82dfc0").pixmap(QSize(15, 15), layer.devicePixelRatioF()))
+        self.mic_indicator.setToolTip("Microphone on · Included in this recording")
+        self.mic_indicator.setAccessibleName("Microphone on")
+        box.addWidget(self.mic_indicator)
+
         box.addSpacing(5)
-        box.addWidget(QLabel("Mic on"))
-        box.addSpacing(12)
-        self.audio_button = button("system", "", 165, "Record all apps on the default Windows output. Resets to on for each recording.",
-                                   lambda: self.picker.set_audio(self.audio_button.isChecked()))
+        self.audio_button = make_button(
+            "speaker", "", 34, 32, 16, "",
+            lambda: self.picker.set_audio(self.audio_button.isChecked()),
+        )
+        self.audio_button.setObjectName("system")
         self.audio_button.setCheckable(True)
+        box.addWidget(self.audio_button)
         self.audio(self.picker.system_audio)
+
+        box.addSpacing(8)
+        box.addWidget(divider(), 0, Qt.AlignmentFlag.AlignVCenter)
         box.addSpacing(6)
-        button("close", "", 34, "Cancel (Esc)", self.picker.reject)
+
+        self.close_button = make_button("close", "", 30, 32, 13, "Cancel (Esc)", self.picker.reject)
+        self.close_button.setIcon(glyph("close", "#9ca5b5"))
+        box.addWidget(self.close_button)
+
         self.mode(False)
         self.adjustSize()
-        self.move((layer.width() - self.width()) // 2, 12)
+        self.move((layer.width() - self.width()) // 2, 14)
 
     def audio(self, enabled):
-        text = "System audio on" if enabled else "System audio off"
         self.audio_button.setChecked(enabled)
-        self.audio_button.setIcon(glyph("speaker" if enabled else "muted", "#a6f5dc" if enabled else "#eef0f6"))
-        self.audio_button.setText(" " + text)
-        self.audio_button.setAccessibleName(text + " · All apps on the default Windows output")
+        self.audio_button.setIcon(glyph("speaker" if enabled else "muted", "#84ecd0" if enabled else "#8b94a5"))
+        self.audio_button.setText("")
+        if enabled:
+            self.audio_button.setToolTip(
+                "System audio on · Click to mute for this recording\n"
+                "Records all apps on the default Windows output. Resets to on next time."
+            )
+            self.audio_button.setAccessibleName("System audio on · All apps on the default Windows output")
+        else:
+            self.audio_button.setToolTip(
+                "System audio off · Click to turn on\n"
+                "Microphone only for this recording. Resets to on next time."
+            )
+            self.audio_button.setAccessibleName("System audio off · Microphone only for this recording")
 
     def mode(self, screen):
-        for b in (self.window_button, self.down, self.screen_button):
-            active = (b == self.screen_button) == screen
-            b.setChecked(active)
-            b.setIcon(glyph(b.objectName(), "#172623" if active else "#eef0f6"))
+        window_active = not screen
+        self.window_button.setChecked(window_active)
+        self.down.setChecked(window_active)
+        self.screen_button.setChecked(screen)
+        self.window_button.setIcon(glyph("window", "#7fe8c8" if window_active else "#9ca5b5"))
+        self.down.setIcon(glyph("down", "#cdd5e2" if window_active else "#8790a0"))
+        self.screen_button.setIcon(glyph("screen", "#ffcb83" if screen else "#9ca5b5"))
+        for widget in (self.window_group, self.split_line):
+            widget.setProperty("active", window_active)
+            widget.style().unpolish(widget)
+            widget.style().polish(widget)
 
     def show_list(self):
         self.picker.set_mode(False)
@@ -206,11 +355,11 @@ class Toolbar(QWidget):
             action = menu.addAction(glyph("window"), label.replace("&", "&&"))
             action.triggered.connect(lambda checked=False, target=source: self.picker.select(target))
         menu.aboutToHide.connect(menu.deleteLater)
-        menu.popup(self.mapToGlobal(QPoint(10, self.height()-6)))
+        menu.popup(self.window_group.mapToGlobal(QPoint(0, self.window_group.height() + 8)))
 
     def paintEvent(self, event):
         p = QPainter(self)
-        surface(p, QRectF(self.rect()).adjusted(10, 10, -10, -10), 16)
+        surface(p, QRectF(self.rect()).adjusted(10, 10, -10, -10), 15)
         p.end()
 
 
@@ -316,7 +465,7 @@ class Layer(QWidget):
             label = "Window changed. Point at it again."
         p.setFont(font(13, True))
         width = p.fontMetrics().horizontalAdvance(label) + 32
-        badge = QRectF((self.width()-width)/2, 83, width, 32)
+        badge = QRectF((self.width()-width)/2, 76, width, 30)
         surface(p, badge, 15)
         p.setPen(color)
         p.drawText(badge, Qt.AlignmentFlag.AlignCenter, label)

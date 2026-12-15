@@ -41,11 +41,11 @@ def glyph(name, color="#f4f6fb"):
     elif name in ("speaker", "muted"):
         p.drawPolygon([QPointF(x, y) for x, y in [(3, 9), (7, 9), (12, 5), (12, 19), (7, 15), (3, 15)]])
         if name == "speaker":
-            for radius in (5, 9):
+            for radius in (4.5, 8.5):
                 p.drawArc(QRectF(12-radius, 12-radius, 2*radius, 2*radius), -45*16, 90*16)
         else:
-            p.drawLine(16, 10, 21, 15)
-            p.drawLine(16, 15, 21, 10)
+            p.drawLine(QPointF(16, 9.5), QPointF(21, 14.5))
+            p.drawLine(QPointF(16, 14.5), QPointF(21, 9.5))
     elif name == "mic":
         p.drawRoundedRect(QRectF(9, 2, 6, 12), 3, 3)
         p.drawArc(QRectF(5, 3, 14, 15), 180*16, 180*16)

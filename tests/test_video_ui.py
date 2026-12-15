@@ -44,9 +44,13 @@ class ControlTests(unittest.TestCase):
                 panel = control.picker
                 button = panel.layers[0].toolbar.audio_button
                 self.assertTrue(button.isChecked())
-                self.assertEqual(button.text().strip(), "System audio on")
+                self.assertEqual(button.text(), "")
+                self.assertIn("System audio on", button.accessibleName())
+                self.assertIn("System audio on", button.toolTip())
                 if action != "default":
                     button.click()
+                    self.assertIn("System audio off", button.accessibleName())
+                    self.assertIn("System audio off", button.toolTip())
                     panel.set_mode(True)
                     self.assertTrue(all(not layer.toolbar.audio_button.isChecked() for layer in panel.layers))
                     panel.set_mode(False)
@@ -56,6 +60,36 @@ class ControlTests(unittest.TestCase):
                 panel.select(picker.Window(1, 1, "Test"))
                 self.assertEqual(control.session.system_audio, action == "default")
                 control.result(None, "cancel")
+
+    def test_picker_toolbar_is_compact_and_keeps_controls_accessible(self):
+        control = self.make_picker()
+        bar = control.layers[0].toolbar
+        self.assertLess(bar.width(), 420)
+        self.assertEqual(bar.window_button.text().strip(), "Window")
+        self.assertEqual(bar.screen_button.text().strip(), "Screen")
+        self.assertEqual(bar.audio_button.text(), "")
+        self.assertEqual(bar.mic_indicator.text(), "")
+        self.assertIn("Microphone on", bar.mic_indicator.toolTip())
+        self.assertEqual(bar.mic_indicator.accessibleName(), "Microphone on")
+        self.assertTrue(bar.window_button.isChecked())
+        self.assertTrue(bar.down.isChecked())
+        self.assertFalse(bar.screen_button.isChecked())
+        self.assertTrue(bar.window_group.property("active"))
+
+        bar.screen_button.click()
+        self.assertTrue(control.screen_mode)
+        self.assertTrue(bar.screen_button.isChecked())
+        self.assertFalse(bar.window_button.isChecked())
+        self.assertFalse(bar.window_group.property("active"))
+
+        bar.audio_button.click()
+        self.assertFalse(control.system_audio)
+        self.assertFalse(bar.audio_button.isChecked())
+        self.assertIn("System audio off", bar.audio_button.accessibleName())
+        self.assertIn("System audio off", bar.audio_button.toolTip())
+
+        bar.close_button.click()
+        self.assertTrue(control.done)
 
     def test_microphone_ownership(self):
         control = self.controller()
