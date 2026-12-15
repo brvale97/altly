@@ -28,7 +28,7 @@ The 0.2.18 download still uses the **Groq Insert Dictation** name. Updates keep 
 2. Wait for the timer, reproduce the bug and explain what you expected. Drag the bar to an edge to tuck it away.
 3. Press the shortcut again. Check the original draft before adding anything manually. If the file is missing, drag the saved recording notice into the draft.
 
-A window recording keeps other windows out of the picture. **System audio** includes all apps on the default Windows output. Click it before choosing the source to record only your mic. A full display can include notifications. Above 50 MiB, Altly offers the PC name and file path in T3 Code. [Capture controls and file limits](docs/guide.md#screen-video)
+A window recording keeps other windows out of the picture. **System audio** includes all apps on the default Windows output. Click it before choosing the source to record only your mic for that video. System audio turns back on for the next recording. A full display can include notifications. Above 50 MiB, Altly offers the PC name and file path in T3 Code. [Capture controls and file limits](docs/guide.md#screen-video)
 
 ## Get started
 

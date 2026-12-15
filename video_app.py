@@ -8,7 +8,7 @@ import os
 import subprocess
 import threading
 import time
-from config_store import APP_DIR, SETTINGS_PATH, save_config
+from config_store import APP_DIR, SETTINGS_PATH
 
 from PySide6.QtCore import QRectF, QMimeData, QObject, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QCursor, QDrag, QPainter
@@ -210,9 +210,7 @@ class Controller(QObject):
             self.bar.hide()
             try:
                 original = WindowsKeyboard().user32.GetForegroundWindow()
-                picker = self.picker = Picker(demo=self.demo_action.isChecked(),
-                                              system_audio=self.host.config.video_system_audio)
-                picker.audio_changed.connect(self.set_audio)
+                picker = self.picker = Picker(demo=self.demo_action.isChecked())
                 picker.finished.connect(self.selected)
                 # Show without taking focus while UI Automation checks the
                 # original editor. Selection never waits for the helper.
@@ -224,14 +222,6 @@ class Controller(QObject):
                 if getattr(self, "picker", None):
                     self.picker.reject()
                 self.result(None, "picker")
-
-    def set_audio(self, enabled):
-        self.host.config.video_system_audio = enabled
-        try:
-            save_config(self.host.config)
-        except Exception:
-            logging.exception("Could not save video audio preference")
-            self.tray.showMessage("Could not save system audio setting", "Check it again after restarting.")
 
     def identify(self, picker, original):
         try:
@@ -249,6 +239,7 @@ class Controller(QObject):
 
     def selected(self, result):
         item = self.picker.item
+        system_audio = self.picker.system_audio
         demo = self.picker.source if self.picker.demo else None
         self.picker.deleteLater()
         self.picker = None
@@ -257,7 +248,7 @@ class Controller(QObject):
             return
         if demo:
             self.demo_action.setChecked(False)
-        self.start(item, demo)
+        self.start(item, demo, system_audio=system_audio)
 
     def update_bar(self):
         if self.state == "recording" and self.session.started:
@@ -269,12 +260,12 @@ class Controller(QObject):
             if self.demo_source:
                 self.session.overlay = self.strip.overlay(self.demo_source)
 
-    def start(self, item, demo=None):
+    def start(self, item, demo=None, *, system_audio=True):
         if not self.strip.begin():
             self.result(None, "controls")
             return
         self.state = "recording"
-        self.session = Recording(system_audio=self.host.config.video_system_audio)
+        self.session = Recording(system_audio=system_audio)
         self.demo_source = demo
         self.warned_audio = False
         if demo:

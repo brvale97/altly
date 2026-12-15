@@ -24,7 +24,6 @@ class ControlTests(unittest.TestCase):
         import video_app as video
         import threading
         host = Mock(menu=QMenu())
-        host.config.video_system_audio = True
         host.engine.lock = threading.Lock()
         host.engine.state = "idle"
         # A hosted runner may have no interactive capture session.
@@ -36,25 +35,26 @@ class ControlTests(unittest.TestCase):
         self.addCleanup(control.strip.close)
         return control
 
-    def test_audio_toggle_synced_and_used_for_next_recording(self):
+    def test_system_audio_is_only_disabled_for_one_recording(self):
         control = self.controller()
-        with patch.object(control, "identify"), patch("video_app.save_config") as save:
-            control.press()
-            panel = control.picker
-            self.assertTrue(panel.layers[0].toolbar.audio_button.isChecked())
-            panel.layers[0].toolbar.audio_button.click()
-            save.assert_called_once_with(control.host.config)
-            self.assertFalse(control.host.config.video_system_audio)
-            panel.set_mode(True)
-            self.assertTrue(all(not layer.toolbar.audio_button.isChecked() for layer in panel.layers))
-            panel.reject()
-            control.press()
-            panel = control.picker
-            self.assertFalse(panel.layers[0].toolbar.audio_button.isChecked())
-            with patch.object(picker.Window, "choose"), patch.object(control.strip, "begin", return_value=True), \
-                    patch("video_app.threading.Thread"):
+        with patch.object(control, "identify"), patch.object(control.strip, "begin", return_value=True), \
+                patch("video_app.threading.Thread"), patch.object(picker.Window, "choose"):
+            for action in ("cancel", "disable", "default"):
+                control.press()
+                panel = control.picker
+                button = panel.layers[0].toolbar.audio_button
+                self.assertTrue(button.isChecked())
+                self.assertEqual(button.text().strip(), "System audio on")
+                if action != "default":
+                    button.click()
+                    panel.set_mode(True)
+                    self.assertTrue(all(not layer.toolbar.audio_button.isChecked() for layer in panel.layers))
+                    panel.set_mode(False)
+                if action == "cancel":
+                    panel.reject()
+                    continue
                 panel.select(picker.Window(1, 1, "Test"))
-                self.assertFalse(control.session.system_audio)
+                self.assertEqual(control.session.system_audio, action == "default")
                 control.result(None, "cancel")
 
     def test_microphone_ownership(self):
@@ -86,7 +86,7 @@ class ControlTests(unittest.TestCase):
                         panel.set_mode(screen)
                         if accept:
                             panel.select(source)
-                            start.assert_called_once_with(choose.return_value, source if demo else None)
+                            start.assert_called_once_with(choose.return_value, source if demo else None, system_audio=True)
                         else:
                             panel.reject()
                             start.assert_not_called()

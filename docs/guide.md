@@ -72,7 +72,7 @@ Use Windows 11 with Windows Graphics Capture and an available microphone. Record
 3. Speak when the timer runs. Drag the timer to move the bar. Drop it against an edge to collapse it, then click the red tab to bring it back.
 4. Stop with **Alt+X** or the red stop button. The trash button discards the recording. Check the original draft and the saved-file notice.
 
-**System audio on** mixes your microphone with sound from all apps playing through the default Windows output, including notifications, even when you pick a single window. Click the speaker button before selecting a window or screen to switch to **System audio off** for microphone only. Altly remembers your choice. Use headphones to avoid recording speaker sound twice. If you change outputs, start a new recording.
+**System audio on** mixes your microphone with sound from all apps playing through the default Windows output, including notifications, even when you pick a single window. Click the speaker button before selecting a window or screen to switch to **System audio off** for microphone only. This applies to one recording. Each time you open the picker, system audio starts on again. Use headphones to avoid recording speaker sound twice. If you change outputs, start a new recording.
 
 **Window** includes content you open inside the selected window, even a different browser tab. Other windows stay out of the picture. **Screen** includes visible notifications and other windows on the chosen display. Protected content can appear black. Minimizing a window may freeze its picture.
 

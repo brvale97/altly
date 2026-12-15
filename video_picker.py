@@ -169,7 +169,7 @@ class Toolbar(QWidget):
         box.addSpacing(5)
         box.addWidget(QLabel("Mic on"))
         box.addSpacing(12)
-        self.audio_button = button("system", "", 165, "Record all apps on the default Windows output",
+        self.audio_button = button("system", "", 165, "Record all apps on the default Windows output. Resets to on for each recording.",
                                    lambda: self.picker.set_audio(self.audio_button.isChecked()))
         self.audio_button.setCheckable(True)
         self.audio(self.picker.system_audio)
@@ -326,12 +326,10 @@ class Layer(QWidget):
 class Picker(QObject):
     finished = Signal(bool)
 
-    audio_changed = Signal(bool)
-
-    def __init__(self, demo=False, system_audio=True):
+    def __init__(self, demo=False):
         super().__init__()
         self.demo = demo
-        self.system_audio = system_audio
+        self.system_audio = True
         self.item = self.target = self.source = None
         self.screen_mode = self.error = self.done = False
         self.monitors = displays()
@@ -360,7 +358,6 @@ class Picker(QObject):
         for layer in self.layers:
             layer.toolbar.audio(enabled)
             layer.pressed = None
-        self.audio_changed.emit(enabled)
 
     def set_mode(self, screen):
         self.screen_mode = screen
