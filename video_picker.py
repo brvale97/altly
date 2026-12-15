@@ -6,7 +6,7 @@ import os
 
 from PySide6.QtCore import QObject, QPoint, QRect, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QCursor, QPainter, QPen
-from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout, QLabel, QMenu, QPushButton, QWidget
+from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout, QMenu, QPushButton, QWidget
 
 from video_style import font, glyph, surface
 from winrt.windows.graphics.capture.interop import create_for_window, create_for_monitor
@@ -191,23 +191,20 @@ class Toolbar(QWidget):
             QFrame#divider {
                 background: rgba(255, 255, 255, 0.09);
             }
-            QLabel#mic {
-                background: transparent;
-            }
-            QPushButton#system {
+            QPushButton[audioToggle="true"] {
                 padding: 0;
                 background: rgba(255, 255, 255, 0.03);
                 border: 1px solid rgba(255, 255, 255, 0.07);
             }
-            QPushButton#system:hover {
+            QPushButton[audioToggle="true"]:hover {
                 background: rgba(255, 255, 255, 0.09);
                 border: 1px solid rgba(255, 255, 255, 0.17);
             }
-            QPushButton#system:checked {
+            QPushButton[audioToggle="true"]:checked {
                 background: #223a34;
                 border: 1px solid #376458;
             }
-            QPushButton#system:checked:hover {
+            QPushButton[audioToggle="true"]:checked:hover {
                 background: #29463f;
                 border: 1px solid #4e8c7b;
             }
@@ -280,24 +277,17 @@ class Toolbar(QWidget):
         box.addWidget(divider(), 0, Qt.AlignmentFlag.AlignVCenter)
         box.addSpacing(7)
 
-        self.mic_indicator = QLabel(self)
-        self.mic_indicator.setObjectName("mic")
-        self.mic_indicator.setFixedSize(24, 32)
-        self.mic_indicator.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.mic_indicator.setPixmap(glyph("mic", "#82dfc0").pixmap(QSize(15, 15), layer.devicePixelRatioF()))
-        self.mic_indicator.setToolTip("Microphone on · Included in this recording")
-        self.mic_indicator.setAccessibleName("Microphone on")
-        box.addWidget(self.mic_indicator)
+        def audio_button(name):
+            button = make_button(name, "", 34, 32, 16, "", self.change_audio)
+            button.setProperty("audioToggle", True)
+            button.setCheckable(True)
+            box.addWidget(button)
+            return button
 
+        self.mic_button = audio_button("mic")
         box.addSpacing(5)
-        self.audio_button = make_button(
-            "speaker", "", 34, 32, 16, "",
-            lambda: self.picker.set_audio(self.audio_button.isChecked()),
-        )
-        self.audio_button.setObjectName("system")
-        self.audio_button.setCheckable(True)
-        box.addWidget(self.audio_button)
-        self.audio(self.picker.system_audio)
+        self.audio_button = audio_button("speaker")
+        self.audio(self.picker.mic_enabled, self.picker.system_audio)
 
         box.addSpacing(8)
         box.addWidget(divider(), 0, Qt.AlignmentFlag.AlignVCenter)
@@ -311,22 +301,22 @@ class Toolbar(QWidget):
         self.adjustSize()
         self.move((layer.width() - self.width()) // 2, 14)
 
-    def audio(self, enabled):
-        self.audio_button.setChecked(enabled)
-        self.audio_button.setIcon(glyph("speaker" if enabled else "muted", "#84ecd0" if enabled else "#8b94a5"))
-        self.audio_button.setText("")
-        if enabled:
-            self.audio_button.setToolTip(
-                "System audio on · Click to mute for this recording\n"
-                "Records all apps on the default Windows output. Resets to on next time."
-            )
-            self.audio_button.setAccessibleName("System audio on · All apps on the default Windows output")
-        else:
-            self.audio_button.setToolTip(
-                "System audio off · Click to turn on\n"
-                "Microphone only for this recording. Resets to on next time."
-            )
-            self.audio_button.setAccessibleName("System audio off · Microphone only for this recording")
+    def change_audio(self):
+        self.picker.set_audio(self.mic_button.isChecked(), self.audio_button.isChecked())
+
+    def audio(self, mic_enabled, system_audio):
+        for button, name, enabled, icon, muted in (
+            (self.mic_button, "Microphone", mic_enabled, "mic", "mic-off"),
+            (self.audio_button, "System audio", system_audio, "speaker", "muted"),
+        ):
+            button.setChecked(enabled)
+            button.setIcon(glyph(icon if enabled else muted, "#84ecd0" if enabled else "#8b94a5"))
+            state = name + (" on" if enabled else " off")
+            button.setAccessibleName(state)
+            hint = "Click to mute for this recording" if enabled else "Click to turn on"
+            if button is self.audio_button:
+                hint += "\nIncludes all apps on the default Windows output."
+            button.setToolTip(f"{state} · {hint}\nResets to on next time.")
 
     def mode(self, screen):
         window_active = not screen
@@ -435,7 +425,7 @@ class Layer(QWidget):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.fillRect(self.rect(), QColor(7, 11, 20, 108))
         target = self.picker.target
-        label = "Click a window to record"
+        label = "Click to record"
         color = QColor("#73f4cd")
         if target:
             source, (x, y, width, height) = target
@@ -450,19 +440,10 @@ class Layer(QWidget):
             p.drawRoundedRect(rect.adjusted(2, 2, -2, -2), 8, 8)
             p.setPen(QPen(color if isinstance(source, Window) else QColor("#ffbf64"), 3))
             p.drawRoundedRect(rect.adjusted(2, 2, -2, -2), 8, 8)
-            if isinstance(source, Window):
-                p.setFont(font(13))
-                label = "Click to record   ·   " + p.fontMetrics().elidedText(
-                    source.title, Qt.TextElideMode.ElideMiddle, min(360, self.width()-190))
         if self.picker.screen_mode:
-            label = "Click to record this entire screen, including notifications"
-            if self.picker.demo:
-                label = "Demo  ·  Entire screen, including recording bar and notifications"
             color = QColor("#ffcb83")
-        elif self.picker.demo:
-            label = "Demo  ·  Recording bar included  ·  " + label
         if self.picker.error:
-            label = "Window changed. Point at it again."
+            color = QColor("#ff8290")
         p.setFont(font(13, True))
         width = p.fontMetrics().horizontalAdvance(label) + 32
         badge = QRectF((self.width()-width)/2, 76, width, 30)
@@ -478,6 +459,7 @@ class Picker(QObject):
     def __init__(self, demo=False):
         super().__init__()
         self.demo = demo
+        self.mic_enabled = True
         self.system_audio = True
         self.item = self.target = self.source = None
         self.screen_mode = self.error = self.done = False
@@ -502,10 +484,11 @@ class Picker(QObject):
                 self.highlight(layer.hit(point))
                 return
 
-    def set_audio(self, enabled):
-        self.system_audio = enabled
+    def set_audio(self, mic_enabled, system_audio):
+        self.mic_enabled = mic_enabled
+        self.system_audio = system_audio
         for layer in self.layers:
-            layer.toolbar.audio(enabled)
+            layer.toolbar.audio(mic_enabled, system_audio)
             layer.pressed = None
 
     def set_mode(self, screen):

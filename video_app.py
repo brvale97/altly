@@ -239,6 +239,7 @@ class Controller(QObject):
 
     def selected(self, result):
         item = self.picker.item
+        mic_enabled = self.picker.mic_enabled
         system_audio = self.picker.system_audio
         demo = self.picker.source if self.picker.demo else None
         self.picker.deleteLater()
@@ -248,24 +249,26 @@ class Controller(QObject):
             return
         if demo:
             self.demo_action.setChecked(False)
-        self.start(item, demo, system_audio=system_audio)
+        self.start(item, demo, mic_enabled=mic_enabled, system_audio=system_audio)
 
     def update_bar(self):
         if self.state == "recording" and self.session.started:
             if self.session.audio_failed and not self.warned_audio:
                 self.warned_audio = True
-                self.tray.showMessage("System audio unavailable", "Recording continues with the microphone.")
+                detail = ("Recording continues with the microphone." if self.session.mic_enabled
+                          else "Recording continues without sound.")
+                self.tray.showMessage("System audio unavailable", detail)
             elapsed = int(time.monotonic() - self.session.started)
             self.strip.update_level(elapsed, self.session.level)
             if self.demo_source:
                 self.session.overlay = self.strip.overlay(self.demo_source)
 
-    def start(self, item, demo=None, *, system_audio=True):
+    def start(self, item, demo=None, *, mic_enabled=True, system_audio=True):
         if not self.strip.begin():
             self.result(None, "controls")
             return
         self.state = "recording"
-        self.session = Recording(system_audio=system_audio)
+        self.session = Recording(mic_enabled=mic_enabled, system_audio=system_audio)
         self.demo_source = demo
         self.warned_audio = False
         if demo:

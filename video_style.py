@@ -46,10 +46,17 @@ def glyph(name, color="#f4f6fb"):
         else:
             p.drawLine(QPointF(16, 9.5), QPointF(21, 14.5))
             p.drawLine(QPointF(16, 14.5), QPointF(21, 9.5))
-    elif name == "mic":
+    elif name in ("mic", "mic-off"):
         p.drawRoundedRect(QRectF(9, 2, 6, 12), 3, 3)
         p.drawArc(QRectF(5, 3, 14, 15), 180*16, 180*16)
         p.drawLine(12, 18, 12, 22)
+        if name == "mic-off":
+            p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Clear)
+            p.setPen(QPen(QColor(color), 4.5))
+            p.drawLine(3, 3, 21, 21)
+            p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
+            p.setPen(pen)
+            p.drawLine(3, 3, 21, 21)
     elif name == "stop":
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QColor(color))

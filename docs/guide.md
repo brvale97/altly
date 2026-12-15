@@ -65,20 +65,20 @@ Recognition depends on the message box and conversation information Windows expo
 
 ## Screen video
 
-Use Windows 11 with Windows Graphics Capture and an available microphone. Recording a video works outside T3 Code too. Automatic video paste targets T3 Code.
+Use Windows 11 with Windows Graphics Capture. A microphone is needed only if you leave it on. Recording a video works outside T3 Code too. Automatic video paste targets T3 Code.
 
 1. For automatic paste, start in the intended T3 Code message box. Press **Alt+X** or choose **Screen video · Start / stop** in the tray.
-2. Point at a window, confirm the outline and title, then click. The arrow beside **Window** lists other available windows. For an entire display, choose **Screen** and click the display. **Esc** or **Alt+X** dismisses the picker before recording starts.
+2. Point at a window, check the outline, then click. The arrow beside **Window** lists other available windows. For an entire display, choose **Screen** and click the display. **Esc** or **Alt+X** dismisses the picker before recording starts.
 3. Speak when the timer runs. Drag the timer to move the bar. Drop it against an edge to collapse it, then click the red tab to bring it back.
 4. Stop with **Alt+X** or the red stop button. The trash button discards the recording. Check the original draft and the saved-file notice.
 
-**System audio** starts on (highlighted speaker button) and mixes your microphone with sound from all apps playing through the default Windows output, including notifications, even when you pick a single window. Click the speaker button before selecting a window or screen to mute system audio for microphone only. This applies to one recording; each time you open the picker, system audio starts on again. Use headphones to avoid recording speaker sound twice. If you change outputs, start a new recording.
+**Microphone** and **System audio** start on each time you open the picker. Before choosing a window or screen, click the microphone to leave out your voice or the speaker to leave out playback. Turn both off for video without an audio track. System audio includes all apps playing through the default Windows output, even when you pick a single window. Use headphones to avoid recording speaker sound twice. If you change outputs, start a new recording.
 
 **Window** includes content you open inside the selected window, even a different browser tab. Other windows stay out of the picture. **Screen** includes visible notifications and other windows on the chosen display. Protected content can appear black. Minimizing a window may freeze its picture.
 
 **Demo · Show bar in next video** in the tray includes the moving controls in one recording. Turn it on before picking the source. Choosing a source consumes the option even if you later discard the video. Dismissing the picker leaves it armed.
 
-The MP4 contains H.264 video at up to 15 fps and a single mono AAC audio track. Altly scales the image to fit 1920 × 1080 or the portrait equivalent. If the output is unavailable, Altly warns you and continues with the microphone. Locking Windows, losing the source or reaching 15 minutes interrupts delivery. Check the local file.
+The MP4 contains H.264 video at up to 15 fps and, when audio is enabled, one mono AAC track. Altly scales the image to fit 1920 × 1080 or the portrait equivalent. If the output is unavailable, Altly warns you and continues with the microphone only if you enabled it. Locking Windows, losing the source or reaching 15 minutes interrupts delivery. Check the local file.
 
 ## Recover a missing file
 

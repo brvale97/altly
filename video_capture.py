@@ -1,4 +1,4 @@
-"""One Windows Graphics Capture item with microphone and optional system audio."""
+"""One Windows Graphics Capture item with independently optional microphone and system audio."""
 from __future__ import annotations
 
 import json
@@ -79,7 +79,7 @@ def microphone(settings, callback):
 
 
 class AudioMix:
-    """Place timestamped loopback packets on the continuous microphone timeline."""
+    """Place timestamped loopback packets on the continuous audio timeline."""
 
     def __init__(self, rate, origin_ns):
         self.rate = rate
@@ -115,7 +115,8 @@ class AudioMix:
 class Recording:
     """A session cannot change sources. Only an explicit stop enables delivery."""
 
-    def __init__(self, *, system_audio=False):
+    def __init__(self, *, mic_enabled=True, system_audio=False):
+        self.mic_enabled = mic_enabled
         self.system_audio = system_audio
         self.audio_failed = False
         self.overlay = None
@@ -174,26 +175,30 @@ class Recording:
                 session = cleanup.enter_context(pool.create_capture_session(item))
                 session.include_secondary_windows = False
                 session.min_update_interval = timedelta(seconds=1 / FPS)
-                stream = stream_factory(self.samples)
-                cleanup.callback(stream.close)
+                stream = stream_factory(self.samples) if self.mic_enabled else None
+                if stream is not None:
+                    cleanup.callback(stream.close)
+                rate = int(stream.samplerate) if stream is not None else 48000
                 if self.stop.is_set():
                     return None
                 with av.open(str(part), "w", format="mp4") as output:
-                    source = self.open_loopback(cleanup, int(stream.samplerate))
-                    self.encode(output, stream, session, pool, device, fmt, size, source)
+                    source = self.open_loopback(cleanup, rate)
+                    has_audio = stream is not None or source is not None
+                    self.encode(output, stream, session, pool, device, fmt, size, source, rate)
             if self.discard.is_set() or not part.exists():
                 return None
             # A damaged or empty recording must never be pasted.
             with av.open(str(part)) as check:
-                if not (check.streams.video and check.streams.audio and
-                        check.streams.video[0].frames and check.streams.audio[0].frames):
-                    raise RuntimeError("Incomplete recording")
+                if not check.streams.video or not check.streams.video[0].frames:
+                    raise RuntimeError("Missing video")
+                if has_audio and not (check.streams.audio and check.streams.audio[0].frames):
+                    raise RuntimeError("Missing audio")
             return part.rename(part.with_suffix(".mp4"))
         finally:
             rt.uninit_apartment()
             part.unlink(missing_ok=True)
 
-    def encode(self, output, stream, session, pool, device, fmt, size, source):
+    def encode(self, output, stream, session, pool, device, fmt, size, source, rate):
         import av
         import numpy as np
         from winrt.windows.graphics.imaging import SoftwareBitmap
@@ -203,15 +208,18 @@ class Recording:
         video.pix_fmt = "yuv420p"
         video.options = {"preset": "veryfast", "crf": "23", "tune": "zerolatency"}
         video.codec_context.thread_count = 4
-        rate = int(stream.samplerate)
-        audio = output.add_stream("aac", rate=rate)
-        audio.layout = "mono"
-        audio.bit_rate = 96000
+        audio = None
+        if stream is not None or source is not None:
+            audio = output.add_stream("aac", rate=rate)
+            audio.layout = "mono"
+            audio.bit_rate = 96000
         samples = 0
         pending = deque()
 
         def write_audio(final=False):
             nonlocal samples, source
+            if audio is None:
+                return
             if source is not None:
                 try:
                     for stamp, block in source.read():
@@ -220,16 +228,28 @@ class Recording:
                     logging.exception("Lost system audio")
                     source = None
                     self.audio_failed = True
-            while not self.audio.empty():
-                pending.append(self.audio.get_nowait())
-            # Hold back 80 ms for the endpoint to report its last packets.
-            limit = (time.perf_counter_ns() - mix.origin_ns) * rate / 1e9 - .08 * rate
+            # Without a mic, the recording clock provides silence between
+            # loopback packets. WASAPI may deliver nothing while apps are idle.
+            limit = (time.perf_counter_ns() - mix.origin_ns) * rate // 1_000_000_000
+            if source is not None and not final:
+                limit -= int(.08 * rate)
+            if stream is None:
+                remaining = limit - samples
+                while remaining > 0:
+                    count = min(1024, remaining)
+                    pending.append(np.zeros((1, count), dtype=np.float32))
+                    remaining -= count
+            else:
+                while not self.audio.empty():
+                    pending.append(self.audio.get_nowait())
             while pending:
                 if source is not None and not final and samples + pending[0].shape[1] > limit:
                     break
                 data = pending.popleft()
                 if mix.packets:
                     mix.mix(samples, data)
+                if stream is None:
+                    self.level = float(abs(data).max())
                 frame = av.AudioFrame.from_ndarray(data, format="flt", layout="mono")
                 frame.sample_rate = rate
                 frame.time_base = Fraction(1, rate)
@@ -253,15 +273,16 @@ class Recording:
             if self.stop.is_set():
                 return
             mix = AudioMix(rate, time.perf_counter_ns())
-            stream.start()
+            if stream is not None:
+                stream.start()
             self.started = time.monotonic()
             while not self.stop.is_set():
                 elapsed = time.monotonic() - self.started
-                if self.closed.is_set() or not stream.active or elapsed >= MAX_SECONDS:
+                if self.closed.is_set() or (stream is not None and not stream.active) or elapsed >= MAX_SECONDS:
                     self.interrupted = True
                     break
                 write_audio()
-                if elapsed > 4 and (last is None or samples == 0):
+                if elapsed > 4 and (last is None or (audio is not None and samples == 0)):
                     raise RuntimeError("No audio or picture")
                 now = int(elapsed * FPS)
                 if now > tick:
@@ -297,9 +318,11 @@ class Recording:
                         tick = now
                 self.stop.wait(.008 if last is None else min(.025, max(.002, (tick+1)/FPS - elapsed)))
         finally:
-            stream.stop()
+            if stream is not None:
+                stream.stop()
             session.close()
         if not self.discard.is_set():
             write_audio(final=True)
             output.mux(video.encode())
-            output.mux(audio.encode())
+            if audio is not None:
+                output.mux(audio.encode())

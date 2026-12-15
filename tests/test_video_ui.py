@@ -61,6 +61,28 @@ class ControlTests(unittest.TestCase):
                 self.assertEqual(control.session.system_audio, action == "default")
                 control.result(None, "cancel")
 
+    def test_mic_resets_and_is_independent_of_system_sound(self):
+        control = self.controller()
+        with patch.object(control, "identify"), patch.object(control.strip, "begin", return_value=True), \
+                patch("video_app.threading.Thread"), patch.object(picker.Display, "choose"):
+            for mic, system in ((False, True), (False, False), (True, False), (True, True)):
+                control.press()
+                panel = control.picker
+                bar = panel.layers[0].toolbar
+                self.assertTrue(bar.mic_button.isChecked() and bar.audio_button.isChecked())
+                if not mic:
+                    bar.mic_button.click()
+                    self.assertEqual(bar.mic_button.accessibleName(), "Microphone off")
+                if not system:
+                    bar.audio_button.click()
+                panel.set_mode(True)
+                for layer in panel.layers:
+                    self.assertEqual(layer.toolbar.mic_button.isChecked(), mic)
+                    self.assertEqual(layer.toolbar.audio_button.isChecked(), system)
+                panel.select(picker.Display(1, (0, 0, 100, 100)))
+                self.assertEqual((control.session.mic_enabled, control.session.system_audio), (mic, system))
+                control.result(None, "cancel")
+
     def test_picker_toolbar_is_compact_and_keeps_controls_accessible(self):
         control = self.make_picker()
         bar = control.layers[0].toolbar
@@ -68,9 +90,9 @@ class ControlTests(unittest.TestCase):
         self.assertEqual(bar.window_button.text().strip(), "Window")
         self.assertEqual(bar.screen_button.text().strip(), "Screen")
         self.assertEqual(bar.audio_button.text(), "")
-        self.assertEqual(bar.mic_indicator.text(), "")
-        self.assertIn("Microphone on", bar.mic_indicator.toolTip())
-        self.assertEqual(bar.mic_indicator.accessibleName(), "Microphone on")
+        self.assertEqual(bar.mic_button.text(), "")
+        self.assertIn("Microphone on", bar.mic_button.toolTip())
+        self.assertEqual(bar.mic_button.accessibleName(), "Microphone on")
         self.assertTrue(bar.window_button.isChecked())
         self.assertTrue(bar.down.isChecked())
         self.assertFalse(bar.screen_button.isChecked())
@@ -120,7 +142,8 @@ class ControlTests(unittest.TestCase):
                         panel.set_mode(screen)
                         if accept:
                             panel.select(source)
-                            start.assert_called_once_with(choose.return_value, source if demo else None, system_audio=True)
+                            start.assert_called_once_with(choose.return_value, source if demo else None,
+                                                          mic_enabled=True, system_audio=True)
                         else:
                             panel.reject()
                             start.assert_not_called()
