@@ -1,5 +1,6 @@
 """No desktop, real microphone, or live conversation required."""
 import os
+from contextlib import ExitStack
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -9,7 +10,7 @@ from qt_support import install_missing_stubs
 install_missing_stubs()
 
 import video_delivery as delivery
-from video_capture import dimensions, Recording, microphone
+from video_capture import AudioMix, dimensions, Recording, microphone
 
 
 class VideoTests(unittest.TestCase):
@@ -99,6 +100,30 @@ class VideoTests(unittest.TestCase):
         session = Recording()
         session.cancel()
         self.assertTrue(session.stop.is_set() and session.discard.is_set())
+
+    def test_loopback_off_never_opens_output_and_failure_keeps_microphone(self):
+        with patch("video_loopback.loopback", side_effect=OSError()), ExitStack() as cleanup:
+            from video_loopback import loopback
+            self.assertIsNone(Recording(system_audio=False).open_loopback(cleanup, 48000))
+            loopback.assert_not_called()
+            session = Recording(system_audio=True)
+            with self.assertLogs(level="ERROR"):
+                self.assertIsNone(session.open_loopback(cleanup, 44100))
+            loopback.assert_called_once_with(44100)
+            self.assertTrue(session.audio_failed)
+            self.assertFalse(session.stop.is_set())
+
+    def test_loopback_timing_across_mic_blocks_and_silent_gaps(self):
+        import numpy as np
+        mix = AudioMix(1000, 100_000_000)
+        mix.add(98_000_000, np.full(4, .5))
+        mix.add(104_000_000, np.full(4, -.5))
+        mix.add(111_000_000, np.full(1, 1.))
+        mic = np.full((1, 12), .25, dtype=np.float32)
+        for pos in (0, 6):
+            mix.mix(pos, mic[:, pos:pos+6])
+        np.testing.assert_allclose(mic[0], [.65, .65, .25, .25, -.15, -.15, -.15, -.15, .25, .25, .25, 1.])
+        self.assertFalse(mix.packets)
 
     def test_missing_configured_mic_does_not_open_another(self):
         settings = self.directory / "settings.json"

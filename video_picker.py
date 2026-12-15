@@ -130,6 +130,9 @@ class Toolbar(QWidget):
             QPushButton {border:none; border-radius:10px; height:36px}
             QPushButton:hover {background:#393d46}
             QPushButton:checked {background:#93eed6;color:#102f29}
+            QPushButton#system {background:#393d46}
+            QPushButton#system:checked {background:#24483f;color:#a6f5dc}
+            QPushButton#system:hover {border:1px solid #90edcf}
             QPushButton#screen:checked {background:#ffcb83;color:#372512}
             QPushButton#window {border-top-right-radius:0;border-bottom-right-radius:0}
             QPushButton#down {border-top-left-radius:0;border-bottom-left-radius:0}
@@ -166,10 +169,22 @@ class Toolbar(QWidget):
         box.addSpacing(5)
         box.addWidget(QLabel("Mic on"))
         box.addSpacing(12)
+        self.audio_button = button("system", "", 165, "Record all apps on the default Windows output",
+                                   lambda: self.picker.set_audio(self.audio_button.isChecked()))
+        self.audio_button.setCheckable(True)
+        self.audio(self.picker.system_audio)
+        box.addSpacing(6)
         button("close", "", 34, "Cancel (Esc)", self.picker.reject)
         self.mode(False)
         self.adjustSize()
         self.move((layer.width() - self.width()) // 2, 12)
+
+    def audio(self, enabled):
+        text = "System audio on" if enabled else "System audio off"
+        self.audio_button.setChecked(enabled)
+        self.audio_button.setIcon(glyph("speaker" if enabled else "muted", "#a6f5dc" if enabled else "#eef0f6"))
+        self.audio_button.setText(" " + text)
+        self.audio_button.setAccessibleName(text + " · All apps on the default Windows output")
 
     def mode(self, screen):
         for b in (self.window_button, self.down, self.screen_button):
@@ -311,9 +326,12 @@ class Layer(QWidget):
 class Picker(QObject):
     finished = Signal(bool)
 
-    def __init__(self, demo=False):
+    audio_changed = Signal(bool)
+
+    def __init__(self, demo=False, system_audio=True):
         super().__init__()
         self.demo = demo
+        self.system_audio = system_audio
         self.item = self.target = self.source = None
         self.screen_mode = self.error = self.done = False
         self.monitors = displays()
@@ -336,6 +354,13 @@ class Picker(QObject):
             if layer.rect().contains(point):
                 self.highlight(layer.hit(point))
                 return
+
+    def set_audio(self, enabled):
+        self.system_audio = enabled
+        for layer in self.layers:
+            layer.toolbar.audio(enabled)
+            layer.pressed = None
+        self.audio_changed.emit(enabled)
 
     def set_mode(self, screen):
         self.screen_mode = screen

@@ -8,7 +8,7 @@ import os
 import subprocess
 import threading
 import time
-from config_store import APP_DIR, SETTINGS_PATH
+from config_store import APP_DIR, SETTINGS_PATH, save_config
 
 from PySide6.QtCore import QRectF, QMimeData, QObject, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QCursor, QDrag, QPainter
@@ -210,7 +210,9 @@ class Controller(QObject):
             self.bar.hide()
             try:
                 original = WindowsKeyboard().user32.GetForegroundWindow()
-                picker = self.picker = Picker(demo=self.demo_action.isChecked())
+                picker = self.picker = Picker(demo=self.demo_action.isChecked(),
+                                              system_audio=self.host.config.video_system_audio)
+                picker.audio_changed.connect(self.set_audio)
                 picker.finished.connect(self.selected)
                 # Show without taking focus while UI Automation checks the
                 # original editor. Selection never waits for the helper.
@@ -222,6 +224,14 @@ class Controller(QObject):
                 if getattr(self, "picker", None):
                     self.picker.reject()
                 self.result(None, "picker")
+
+    def set_audio(self, enabled):
+        self.host.config.video_system_audio = enabled
+        try:
+            save_config(self.host.config)
+        except Exception:
+            logging.exception("Could not save video audio preference")
+            self.tray.showMessage("Could not save system audio setting", "Check it again after restarting.")
 
     def identify(self, picker, original):
         try:
@@ -251,6 +261,9 @@ class Controller(QObject):
 
     def update_bar(self):
         if self.state == "recording" and self.session.started:
+            if self.session.audio_failed and not self.warned_audio:
+                self.warned_audio = True
+                self.tray.showMessage("System audio unavailable", "Recording continues with the microphone.")
             elapsed = int(time.monotonic() - self.session.started)
             self.strip.update_level(elapsed, self.session.level)
             if self.demo_source:
@@ -261,8 +274,9 @@ class Controller(QObject):
             self.result(None, "controls")
             return
         self.state = "recording"
-        self.session = Recording()
+        self.session = Recording(system_audio=self.host.config.video_system_audio)
         self.demo_source = demo
+        self.warned_audio = False
         if demo:
             try:
                 self.session.overlay = self.strip.overlay(demo)
@@ -308,6 +322,7 @@ class Controller(QObject):
         self.timer.stop()
         self.strip.hide()
         self.state = "idle"
+        audio_failed = self.session is not None and self.session.audio_failed
         self.session = self.destination = None
         self.demo_source = None
         with self.host.engine.lock:
@@ -329,5 +344,7 @@ class Controller(QObject):
                        "interrupted": "Interrupted · Check video", "saved": "Video saved locally",
                        "copied": f"{kind} copied · Paste with Ctrl+V"}[status]
             detail = "Drag this bar for the MP4" if not clip.as_path else "Over 50 MiB · Keep this PC online"
+            if audio_failed:
+                detail = "System audio unavailable for part or all of this video"
             show = lambda: subprocess.Popen(["explorer.exe", "/select,", str(clip.path)])
             self.bar.present(heading, detail, [("Show file", show), ("Close", self.bar.hide)], clip, 14000)

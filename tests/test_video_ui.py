@@ -24,6 +24,7 @@ class ControlTests(unittest.TestCase):
         import video_app as video
         import threading
         host = Mock(menu=QMenu())
+        host.config.video_system_audio = True
         host.engine.lock = threading.Lock()
         host.engine.state = "idle"
         # A hosted runner may have no interactive capture session.
@@ -34,6 +35,27 @@ class ControlTests(unittest.TestCase):
         self.addCleanup(control.bar.close)
         self.addCleanup(control.strip.close)
         return control
+
+    def test_audio_toggle_synced_and_used_for_next_recording(self):
+        control = self.controller()
+        with patch.object(control, "identify"), patch("video_app.save_config") as save:
+            control.press()
+            panel = control.picker
+            self.assertTrue(panel.layers[0].toolbar.audio_button.isChecked())
+            panel.layers[0].toolbar.audio_button.click()
+            save.assert_called_once_with(control.host.config)
+            self.assertFalse(control.host.config.video_system_audio)
+            panel.set_mode(True)
+            self.assertTrue(all(not layer.toolbar.audio_button.isChecked() for layer in panel.layers))
+            panel.reject()
+            control.press()
+            panel = control.picker
+            self.assertFalse(panel.layers[0].toolbar.audio_button.isChecked())
+            with patch.object(picker.Window, "choose"), patch.object(control.strip, "begin", return_value=True), \
+                    patch("video_app.threading.Thread"):
+                panel.select(picker.Window(1, 1, "Test"))
+                self.assertFalse(control.session.system_audio)
+                control.result(None, "cancel")
 
     def test_microphone_ownership(self):
         control = self.controller()

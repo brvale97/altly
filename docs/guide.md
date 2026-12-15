@@ -72,11 +72,13 @@ Use Windows 11 with Windows Graphics Capture and an available microphone. Record
 3. Speak when the timer runs. Drag the timer to move the bar. Drop it against an edge to collapse it, then click the red tab to bring it back.
 4. Stop with **Alt+X** or the red stop button. The trash button discards the recording. Check the original draft and the saved-file notice.
 
-**Window** includes content you open inside the selected window, even a different browser tab. Other windows stay out. **Screen** includes visible notifications and other windows on the chosen display. Protected content can appear black. Minimizing a window may freeze its picture.
+**System audio on** mixes your microphone with sound from all apps playing through the default Windows output, including notifications, even when you pick a single window. Click the speaker button before selecting a window or screen to switch to **System audio off** for microphone only. Altly remembers your choice. Use headphones to avoid recording speaker sound twice. If you change outputs, start a new recording.
+
+**Window** includes content you open inside the selected window, even a different browser tab. Other windows stay out of the picture. **Screen** includes visible notifications and other windows on the chosen display. Protected content can appear black. Minimizing a window may freeze its picture.
 
 **Demo · Show bar in next video** in the tray includes the moving controls in one recording. Turn it on before picking the source. Choosing a source consumes the option even if you later discard the video. Dismissing the picker leaves it armed.
 
-The MP4 contains H.264 video at up to 15 fps and mono AAC microphone audio. Altly scales the image to fit 1920 × 1080 or the portrait equivalent. It does not record desktop audio. Locking Windows, losing the source or reaching 15 minutes interrupts delivery. Check the local file.
+The MP4 contains H.264 video at up to 15 fps and a single mono AAC audio track. Altly scales the image to fit 1920 × 1080 or the portrait equivalent. If the output is unavailable, Altly warns you and continues with the microphone. Locking Windows, losing the source or reaching 15 minutes interrupts delivery. Check the local file.
 
 ## Recover a missing file
 

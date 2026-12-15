@@ -20,7 +20,7 @@ import keyring
 from dictation_core import normalize_custom_words, normalize_word_replacements
 from text_cleanup import DEFAULT_CLEANUP_MODEL, normalize_cleanup_prompt
 
-APP_VERSION = "0.2.18"
+APP_VERSION = "0.2.18.2"
 APP_NAME = "Groq Insert Dictation"
 APP_SLUG = "GroqInsertDictation"
 GITHUB_REPO = "brvale97/groq-windows"
@@ -91,6 +91,7 @@ class Config:
     shortcut: str = "insert"
     voice_shortcut: str = "alt+z"
     video_shortcut: str = "alt+x"
+    video_system_audio: bool = True
     primary_for_voice: bool = False
     voice_text_history: bool = False
     voice_text_shortcut: str = ""
@@ -231,6 +232,7 @@ def load_config() -> Config:
         shortcut=primary,
         voice_shortcut=voice,
         video_shortcut=video,
+        video_system_audio=data.get("video_system_audio", True) is True,
         primary_for_voice=data.get("primary_for_voice") is True,
         voice_text_history=data.get("voice_text_history") is True,
         voice_text_shortcut=text_key,
@@ -268,6 +270,8 @@ def save_config(config: Config, *, allow_keyring_mutation: bool | None = None) -
         allow_keyring_mutation = config.keyring_read_succeeded
     data = {}
     for key, value in asdict(config).items():
+        if key == "video_system_audio" and value:
+            continue
         # An absent flag in a saved profile still means off, as in 0.2.13.
         if key in {"auto_transcribe_voice", "paste_voice_in_chats", "primary_for_voice", "voice_text_history"} and not value:
             continue

@@ -69,6 +69,19 @@ class ConfigStoreTests(unittest.TestCase):
                 self.assertIs(config_store.load_config().voice_text_history, enabled)
                 self.assertEqual(config_store.load_config().voice_shortcut, "")
 
+    def test_video_system_audio_defaults_on_and_remembers_off(self):
+        self.assertTrue(config_store.Config().video_system_audio)
+        with tempfile.TemporaryDirectory() as directory:
+            path = self.patched(directory, try_read_api_key_from_keyring=lambda: (True, ""))
+            self.assertTrue(config_store.load_config().video_system_audio)
+            path.write_text('{"video_shortcut":"ctrl+f8"}')
+            config = config_store.load_config()
+            self.assertTrue(config.video_system_audio)
+            for enabled in (False, True):
+                config.video_system_audio = enabled
+                config_store.save_config(config)
+                self.assertIs(config_store.load_config().video_system_audio, enabled)
+
     def test_video_defaults_and_existing_bindings(self):
         for data, voice, video in (
             ({}, "alt+z", "alt+x"),

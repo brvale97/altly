@@ -28,7 +28,7 @@ The 0.2.18 download still uses the **Groq Insert Dictation** name. Updates keep 
 2. Wait for the timer, reproduce the bug and explain what you expected. Drag the bar to an edge to tuck it away.
 3. Press the shortcut again. Check the original draft before adding anything manually. If the file is missing, drag the saved recording notice into the draft.
 
-A window recording keeps other windows out. A full display can include notifications. Above 50 MiB, Altly offers the PC name and file path in T3 Code. [Capture controls and file limits](docs/guide.md#screen-video)
+A window recording keeps other windows out of the picture. **System audio** includes all apps on the default Windows output. Click it before choosing the source to record only your mic. A full display can include notifications. Above 50 MiB, Altly offers the PC name and file path in T3 Code. [Capture controls and file limits](docs/guide.md#screen-video)
 
 ## Get started
 
@@ -42,7 +42,7 @@ You can [teach Altly names and technical terms](docs/guide.md#names-corrections-
 
 - **Dictation** sends speech to Groq. Optional AI cleanup also sends the transcript for editing.
 - **Voice notes** go to Groq on stop if you have a key and automatic transcription is on. New profiles enable this setting by default.
-- **Video** is encoded locally with microphone audio only. Altly keeps your MP4 on your PC.
+- **Video** is encoded locally with microphone audio and, by default, system audio. Altly keeps your MP4 on your PC.
 
 **Only you send the message.** Your chat app may upload an attachment as soon as it enters a draft.
 
