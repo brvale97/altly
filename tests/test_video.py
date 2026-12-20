@@ -94,7 +94,20 @@ class VideoTests(unittest.TestCase):
         self.assertIsNone(delivery.Clip.read(self.directory.parent, self.path))
         self.copy_file.assert_not_called()
 
-    def test_screen_bounds_and_discard(self):
+    def test_screen_resolution_preserves_text_without_upscaling(self):
+        for source, expected in [
+            ((3840, 2160), (2560, 1440)),
+            ((2160, 3840), (1440, 2560)),
+            ((2560, 1440), (2560, 1440)),
+            ((1920, 1080), (1920, 1080)),
+            ((3840, 2400), (2304, 1440)),
+            ((3440, 1440), (2560, 1070)),
+            ((901, 1501), (900, 1500)),
+        ]:
+            with self.subTest(source=source):
+                self.assertEqual(dimensions(*source, screen=True), expected)
+
+    def test_window_bounds_and_discard(self):
         self.assertEqual(dimensions(3840, 2160), (1920, 1080))
         self.assertEqual(dimensions(901, 1501), (900, 1500))
         session = Recording()

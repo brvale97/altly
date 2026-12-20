@@ -17,8 +17,9 @@ FPS = 15
 MAX_SECONDS = 15 * 60
 
 
-def dimensions(width, height):
-    scale = min(1, 1920 / max(width, height), 1080 / min(width, height))
+def dimensions(width, height, *, screen=False):
+    long_edge, short_edge = (2560, 1440) if screen else (1920, 1080)
+    scale = min(1, long_edge / max(width, height), short_edge / min(width, height))
     return max(2, int(width * scale) & ~1), max(2, int(height * scale) & ~1)
 
 
@@ -115,7 +116,8 @@ class AudioMix:
 class Recording:
     """A session cannot change sources. Only an explicit stop enables delivery."""
 
-    def __init__(self, *, mic_enabled=True, system_audio=False):
+    def __init__(self, *, mic_enabled=True, system_audio=False, screen=False):
+        self.screen = screen
         self.mic_enabled = mic_enabled
         self.system_audio = system_audio
         self.audio_failed = False
@@ -204,7 +206,7 @@ class Recording:
         from winrt.windows.graphics.imaging import SoftwareBitmap
 
         video = output.add_stream("libx264", rate=FPS)
-        video.width, video.height = dimensions(size.width, size.height)
+        video.width, video.height = dimensions(size.width, size.height, screen=self.screen)
         video.pix_fmt = "yuv420p"
         video.options = {"preset": "veryfast", "crf": "23", "tune": "zerolatency"}
         video.codec_context.thread_count = 4
@@ -261,9 +263,13 @@ class Recording:
         tick = -1
         pixels = None
         growth = None
+        # Preserve small text when shrinking an entire desktop.
+        scaled = (video.width, video.height) != (size.width, size.height)
+        interpolation = "LANCZOS" if self.screen and scaled else None
+
         def convert(image):
             return av.VideoFrame.from_ndarray(image, format="bgra").reformat(
-                video.width, video.height, "yuv420p")
+                video.width, video.height, "yuv420p", interpolation=interpolation)
 
         # Keep a clean source for the demo even when a static window sends
         # no new frames. Normal recordings reuse their converted video frame.

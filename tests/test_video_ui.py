@@ -143,7 +143,7 @@ class ControlTests(unittest.TestCase):
                         if accept:
                             panel.select(source)
                             start.assert_called_once_with(choose.return_value, source if demo else None,
-                                                          mic_enabled=True, system_audio=True)
+                                                          mic_enabled=True, system_audio=True, screen=screen)
                         else:
                             panel.reject()
                             start.assert_not_called()

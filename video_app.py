@@ -239,6 +239,7 @@ class Controller(QObject):
 
     def selected(self, result):
         item = self.picker.item
+        screen = self.picker.screen_mode
         mic_enabled = self.picker.mic_enabled
         system_audio = self.picker.system_audio
         demo = self.picker.source if self.picker.demo else None
@@ -249,7 +250,7 @@ class Controller(QObject):
             return
         if demo:
             self.demo_action.setChecked(False)
-        self.start(item, demo, mic_enabled=mic_enabled, system_audio=system_audio)
+        self.start(item, demo, mic_enabled=mic_enabled, system_audio=system_audio, screen=screen)
 
     def update_bar(self):
         if self.state == "recording" and self.session.started:
@@ -263,12 +264,12 @@ class Controller(QObject):
             if self.demo_source:
                 self.session.overlay = self.strip.overlay(self.demo_source)
 
-    def start(self, item, demo=None, *, mic_enabled=True, system_audio=True):
+    def start(self, item, demo=None, *, mic_enabled=True, system_audio=True, screen=False):
         if not self.strip.begin():
             self.result(None, "controls")
             return
         self.state = "recording"
-        self.session = Recording(mic_enabled=mic_enabled, system_audio=system_audio)
+        self.session = Recording(mic_enabled=mic_enabled, system_audio=system_audio, screen=screen)
         self.demo_source = demo
         self.warned_audio = False
         if demo:
