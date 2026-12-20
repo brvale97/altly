@@ -58,6 +58,7 @@ class ControlTests(unittest.TestCase):
                     panel.reject()
                     continue
                 panel.select(picker.Window(1, 1, "Test"))
+                self.assertFalse(control.session.screen)
                 self.assertEqual(control.session.system_audio, action == "default")
                 control.result(None, "cancel")
 
@@ -80,6 +81,7 @@ class ControlTests(unittest.TestCase):
                     self.assertEqual(layer.toolbar.mic_button.isChecked(), mic)
                     self.assertEqual(layer.toolbar.audio_button.isChecked(), system)
                 panel.select(picker.Display(1, (0, 0, 100, 100)))
+                self.assertTrue(control.session.screen)
                 self.assertEqual((control.session.mic_enabled, control.session.system_audio), (mic, system))
                 control.result(None, "cancel")
 

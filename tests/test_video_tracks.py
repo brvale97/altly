@@ -24,7 +24,10 @@ class TrackTests(unittest.TestCase):
 
         for mic, system in product((False, True), repeat=2):
             with self.subTest(mic=mic, system=system), TemporaryDirectory() as tmp, ExitStack() as stack:
-                session = Recording(mic_enabled=mic, system_audio=system)
+                # Exercise full desktop scaling in the default two-source recording.
+                screen = mic and system
+                width, height = (3840, 2160) if screen else (320, 180)
+                session = Recording(mic_enabled=mic, system_audio=system, screen=screen)
                 clock = stack.enter_context(patch("video_capture.time"))
                 duration = 1 if mic else 5  # Go past the missing-audio startup check.
                 clock.monotonic.return_value = 0
@@ -41,11 +44,11 @@ class TrackTests(unittest.TestCase):
                 stack.enter_context(patch("winrt.windows.graphics.directx.direct3d11.interop.create_direct3d11_device"))
                 factory = stack.enter_context(patch("winrt.windows.graphics.capture.Direct3D11CaptureFramePool"))
                 bitmap = stack.enter_context(patch("winrt.windows.graphics.imaging.SoftwareBitmap"))
-                item = Mock(size=SimpleNamespace(width=320, height=180))
+                item = Mock(size=SimpleNamespace(width=width, height=height))
                 pool = factory.create_free_threaded.return_value.__enter__.return_value
                 pool.try_get_next_frame.return_value.content_size = item.size
                 image = bitmap.create_copy_from_surface_async.return_value.get.return_value.__enter__.return_value
-                image.pixel_width, image.pixel_height = 320, 180
+                image.pixel_width, image.pixel_height = width, height
                 image.copy_to_buffer.side_effect = lambda pixels: pixels.fill(192)
 
                 microphone = Mock()
@@ -60,7 +63,9 @@ class TrackTests(unittest.TestCase):
                 self.assertEqual(microphone.call_count, int(mic))
                 self.assertEqual(loopback.call_count, int(system))
                 with av.open(str(path)) as clip:
-                    self.assertGreater(clip.streams.video[0].frames, 1)
+                    video = clip.streams.video[0]
+                    self.assertGreater(video.frames, 1)
+                    self.assertEqual((video.width, video.height), (2560, 1440) if screen else (320, 180))
                     self.assertEqual(len(clip.streams.audio), int(mic or system))
                     if not (mic or system):
                         continue
