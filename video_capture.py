@@ -11,6 +11,7 @@ from collections import deque
 from contextlib import ExitStack
 from datetime import timedelta
 from fractions import Fraction
+from math import sqrt
 from pathlib import Path
 
 FPS = 15
@@ -18,8 +19,10 @@ MAX_SECONDS = 15 * 60
 
 
 def dimensions(width, height, *, screen=False):
-    long_edge, short_edge = (2560, 1440) if screen else (1920, 1080)
-    scale = min(1, long_edge / max(width, height), short_edge / min(width, height))
+    # A short-edge cap would blur tall, half-desktop windows on a 4K monitor.
+    # Give windows a pixel budget while keeping the desktop's 1440p bounds.
+    limit = 1440 / min(width, height) if screen else sqrt(2048**2 / (width * height))
+    scale = min(1, 2560 / max(width, height), limit)
     return max(2, int(width * scale) & ~1), max(2, int(height * scale) & ~1)
 
 
@@ -263,13 +266,12 @@ class Recording:
         tick = -1
         pixels = None
         growth = None
-        # Preserve small text when shrinking an entire desktop.
-        scaled = (video.width, video.height) != (size.width, size.height)
-        interpolation = "LANCZOS" if self.screen and scaled else None
 
         def convert(image):
+            # The source window can resize while the MP4 dimensions stay fixed.
+            scaled = image.shape[:2] != (video.height, video.width)
             return av.VideoFrame.from_ndarray(image, format="bgra").reformat(
-                video.width, video.height, "yuv420p", interpolation=interpolation)
+                video.width, video.height, "yuv420p", interpolation="LANCZOS" if scaled else None)
 
         # Keep a clean source for the demo even when a static window sends
         # no new frames. Normal recordings reuse their converted video frame.

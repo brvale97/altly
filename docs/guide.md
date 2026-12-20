@@ -78,7 +78,7 @@ Use Windows 11 with Windows Graphics Capture. A microphone is needed only if you
 
 **Demo · Show bar in next video** in the tray includes the moving controls in one recording. Turn it on before picking the source. Choosing a source consumes the option even if you later discard the video. Dismissing the picker leaves it armed.
 
-The MP4 contains H.264 video at up to 15 fps and, when audio is enabled, one mono AAC track. **Screen** recordings fit within 2560 × 1440 to keep small text readable. **Window** recordings fit within 1920 × 1080. The limits rotate for portrait sources. Larger screen recordings may reach the 50 MiB attachment limit sooner. If the output is unavailable, Altly warns you and continues with the microphone only if you enabled it. Locking Windows, losing the source or reaching 15 minutes interrupts delivery. Check the local file.
+The MP4 contains H.264 video at up to 15 fps and, when audio is enabled, one mono AAC track. **Screen** recordings fit within 2560 × 1440 to keep small text readable. The limits rotate for portrait displays. **Window** keeps the original size up to 4,194,304 pixels and 2560 pixels on the longest side, rounding down to even dimensions. For example, a 1920 × 2100 window keeps its full resolution. Larger recordings may reach the 50 MiB attachment limit sooner. If the output is unavailable, Altly warns you and continues with the microphone only if you enabled it. Locking Windows, losing the source or reaching 15 minutes interrupts delivery. Check the local file.
 
 ## Recover a missing file
 

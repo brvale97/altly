@@ -107,9 +107,20 @@ class VideoTests(unittest.TestCase):
             with self.subTest(source=source):
                 self.assertEqual(dimensions(*source, screen=True), expected)
 
-    def test_window_bounds_and_discard(self):
-        self.assertEqual(dimensions(3840, 2160), (1920, 1080))
-        self.assertEqual(dimensions(901, 1501), (900, 1500))
+    def test_window_preserves_tall_and_square_sources_within_pixel_budget(self):
+        for source, expected in [
+            ((1920, 2100), (1920, 2100)),
+            ((2100, 1920), (2100, 1920)),
+            ((3072, 3072), (2048, 2048)),
+            ((3840, 2160), (2560, 1440)),
+            ((2160, 3840), (1440, 2560)),
+            ((901, 1501), (900, 1500)),
+            ((320, 180), (320, 180)),
+        ]:
+            with self.subTest(source=source):
+                self.assertEqual(dimensions(*source), expected)
+
+    def test_discard(self):
         session = Recording()
         session.cancel()
         self.assertTrue(session.stop.is_set() and session.discard.is_set())

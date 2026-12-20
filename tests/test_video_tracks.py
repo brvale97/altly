@@ -24,9 +24,14 @@ class TrackTests(unittest.TestCase):
 
         for mic, system in product((False, True), repeat=2):
             with self.subTest(mic=mic, system=system), TemporaryDirectory() as tmp, ExitStack() as stack:
-                # Exercise full desktop scaling in the default two-source recording.
+                # Cover a full desktop and a tall window snapped to half a 4K display.
                 screen = mic and system
-                width, height = (3840, 2160) if screen else (320, 180)
+                if screen:
+                    width, height = 3840, 2160
+                elif mic:
+                    width, height = 1920, 2100
+                else:
+                    width, height = 320, 180
                 session = Recording(mic_enabled=mic, system_audio=system, screen=screen)
                 clock = stack.enter_context(patch("video_capture.time"))
                 duration = 1 if mic else 5  # Go past the missing-audio startup check.
@@ -65,7 +70,7 @@ class TrackTests(unittest.TestCase):
                 with av.open(str(path)) as clip:
                     video = clip.streams.video[0]
                     self.assertGreater(video.frames, 1)
-                    self.assertEqual((video.width, video.height), (2560, 1440) if screen else (320, 180))
+                    self.assertEqual((video.width, video.height), (2560, 1440) if screen else (width, height))
                     self.assertEqual(len(clip.streams.audio), int(mic or system))
                     if not (mic or system):
                         continue
